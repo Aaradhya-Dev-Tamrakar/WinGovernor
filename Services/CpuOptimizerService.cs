@@ -32,10 +32,14 @@ namespace WinGovernor.Services
     {
         private const int WatchdogIntervalMs = 5000;
         private readonly object _watchdogGate = new();
+        private readonly object _topHogsGate = new();
         private readonly Timer _watchdogTimer;
         private bool _disposed;
         private Dictionary<int, (long CreationTime, long CpuTicks)> _procHistory = new();
         private (ulong IdleTicks, ulong TotalTicks)? _lastWatchdogSystemTimes;
+        private Dictionary<int, (string Name, long CreationTime, long CpuTicks, string Priority)> _topHogsHistory = new();
+        private ulong? _lastTopHogsSystemTicks;
+        private List<CpuHogItem> _lastTopHogsResult = new();
         private ulong _lastSysIdle;
         private ulong _lastSysKernel;
         private ulong _lastSysUser;
@@ -244,16 +248,104 @@ namespace WinGovernor.Services
 
         public List<CpuHogItem> GetTopCpuHogs(int count = 5)
         {
-            var hogs = SampleProcessesCpu(150);
+            if (count <= 0) return new List<CpuHogItem>();
+
+            var hogs = SampleTopCpuHogsDelta();
             int fgPid = NativeMethods.GetForegroundProcessId();
             int currentPid = Environment.ProcessId;
 
             return hogs
                 .Where(h => h.Pid > 4 && h.Pid != currentPid && !SystemProcessAllowlist.IsProtected(h.Name, includeExplorer: true))
-                .Select(h => { h.IsForeground = (h.Pid == fgPid); return h; })
+                .Select(h => new CpuHogItem
+                {
+                    Pid = h.Pid,
+                    Name = h.Name,
+                    CpuPercent = h.CpuPercent,
+                    IsForeground = h.Pid == fgPid,
+                    Priority = h.Priority
+                })
                 .OrderByDescending(h => h.CpuPercent)
                 .Take(count)
                 .ToList();
+        }
+
+        public Task<List<CpuHogItem>> GetTopCpuHogsAsync(int count = 5, CancellationToken cancellationToken = default)
+        {
+            if (count <= 0) return Task.FromResult(new List<CpuHogItem>());
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.Run(() => GetTopCpuHogs(count), cancellationToken);
+        }
+
+        private List<CpuHogItem> SampleTopCpuHogsDelta()
+        {
+            lock (_topHogsGate)
+            {
+                if (!NativeMethods.GetSystemTimes(out _, out var kernelTime, out var userTime))
+                {
+                    return _lastTopHogsResult;
+                }
+
+                ulong currentSysTicks = kernelTime.ToUlong() + userTime.ToUlong();
+                ulong sysDelta = 0;
+                if (_lastTopHogsSystemTicks is ulong previousSysTicks && currentSysTicks > previousSysTicks)
+                {
+                    sysDelta = currentSysTicks - previousSysTicks;
+                }
+                else if (_lastTopHogsSystemTicks.HasValue && currentSysTicks == _lastTopHogsSystemTicks.Value)
+                {
+                    // Back-to-back call within the same OS tick: keep baseline and reuse last result.
+                    return _lastTopHogsResult;
+                }
+
+                var processes = Process.GetProcesses();
+                var currentHistory = new Dictionary<int, (string Name, long CreationTime, long CpuTicks, string Priority)>(processes.Length);
+                var items = new List<CpuHogItem>();
+
+                foreach (var process in processes)
+                {
+                    using (process)
+                    {
+                        try
+                        {
+                            int pid = process.Id;
+                            string name = process.ProcessName;
+                            long creationTime = process.StartTime.ToFileTimeUtc();
+                            long cpuTicks = process.TotalProcessorTime.Ticks;
+                            string priority = process.PriorityClass.ToString();
+                            currentHistory[pid] = (name, creationTime, cpuTicks, priority);
+
+                            if (sysDelta > 0 &&
+                                _topHogsHistory.TryGetValue(pid, out var prior) &&
+                                prior.CreationTime == creationTime &&
+                                cpuTicks > prior.CpuTicks)
+                            {
+                                double percent = (double)(cpuTicks - prior.CpuTicks) / sysDelta * 100.0;
+                                items.Add(new CpuHogItem
+                                {
+                                    Pid = pid,
+                                    Name = name,
+                                    CpuPercent = Math.Round(Math.Clamp(percent, 0.0, 100.0), 1),
+                                    Priority = priority
+                                });
+                            }
+                        }
+                        catch
+                        {
+                            // A process can exit or deny access while being sampled.
+                        }
+                    }
+                }
+
+                bool hadBaseline = _lastTopHogsSystemTicks.HasValue;
+                _topHogsHistory = currentHistory;
+                _lastTopHogsSystemTicks = currentSysTicks;
+                if (hadBaseline && sysDelta > 0)
+                {
+                    _lastTopHogsResult = items;
+                }
+
+                return _lastTopHogsResult;
+            }
         }
 
         public Task<CpuCleanResult> CleanCpuBusyProcessesAsync(double minCpuThreshold = 4.0)
