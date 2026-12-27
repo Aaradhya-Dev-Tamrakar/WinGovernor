@@ -1,0 +1,295 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Xml.Linq;
+using Microsoft.Win32;
+using WinGovernor.Models;
+
+namespace WinGovernor.Services.StartupOrchestration
+{
+    /// <summary>
+    /// Default read-only Windows Services provider reading HKLM\SYSTEM\CurrentControlSet\Services.
+    /// Captures Automatic and Automatic (Delayed Start) services along with driver and trigger-start flags.
+    /// </summary>
+    public sealed class WindowsServiceInventoryProvider : IWindowsServiceInventoryProvider
+    {
+        private const string ServicesKeyPath = @"SYSTEM\CurrentControlSet\Services";
+        private const int StartBoot = 0;
+        private const int StartSystem = 1;
+        private const int StartAuto = 2;
+        private const int TypeKernelDriver = 0x1;
+        private const int TypeFileSystemDriver = 0x2;
+
+        public IReadOnlyList<RawStartupEntry> EnumerateAutomaticServices()
+        {
+            var results = new List<RawStartupEntry>();
+            try
+            {
+                using var servicesRoot = Registry.LocalMachine.OpenSubKey(ServicesKeyPath, writable: false);
+                if (servicesRoot == null) return results;
+
+                foreach (string serviceName in servicesRoot.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var key = servicesRoot.OpenSubKey(serviceName, writable: false);
+                        if (key == null) continue;
+
+                        if (key.GetValue("Start") is not int startValue) continue;
+                        if (startValue is not (StartAuto or StartBoot or StartSystem)) continue;
+
+                        int serviceType = key.GetValue("Type") is int t ? t : 0;
+                        bool isDriver = (serviceType & (TypeKernelDriver | TypeFileSystemDriver)) != 0 ||
+                                        startValue is StartBoot or StartSystem;
+
+                        bool isDelayed = key.GetValue("DelayedAutostart") is int delayed && delayed != 0;
+                        bool isTriggerStarted = HasTriggerInfo(key);
+
+                        ServiceStartupType startType = startValue switch
+                        {
+                            StartBoot => ServiceStartupType.Boot,
+                            StartSystem => ServiceStartupType.System,
+                            StartAuto when isDelayed => ServiceStartupType.AutomaticDelayed,
+                            StartAuto => ServiceStartupType.Automatic,
+                            _ => ServiceStartupType.Unknown,
+                        };
+
+                        string displayName = key.GetValue("DisplayName") as string ?? serviceName;
+                        string imagePath = key.GetValue("ImagePath", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? string.Empty;
+
+                        results.Add(new RawStartupEntry
+                        {
+                            EntryId = $"service:{serviceName}",
+                            DisplayName = displayName,
+                            Source = StartupEntrySource.WindowsService,
+                            Location = $@"HKLM\{ServicesKeyPath}\{serviceName}",
+                            Command = imagePath,
+                            ServiceName = serviceName,
+                            ServiceStartType = startType,
+                            IsDelayedAutoStart = isDelayed,
+                            IsTriggerStarted = isTriggerStarted,
+                            IsDriver = isDriver,
+                            IsEnabled = true,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[StartupInventory] Skipping service '{serviceName}': {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Could not enumerate services: {ex.Message}");
+            }
+
+            return results;
+        }
+
+        private static bool HasTriggerInfo(RegistryKey serviceKey)
+        {
+            using var triggerKey = serviceKey.OpenSubKey("TriggerInfo", writable: false);
+            return triggerKey != null && triggerKey.SubKeyCount > 0;
+        }
+    }
+
+    /// <summary>
+    /// Default read-only HKCU and HKLM Run key provider.
+    /// </summary>
+    public sealed class WindowsRegistryRunInventoryProvider : IRegistryRunInventoryProvider
+    {
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string Wow64RunKeyPath = @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+
+        public IReadOnlyList<RawStartupEntry> EnumerateRunEntries()
+        {
+            var results = new List<RawStartupEntry>();
+            ReadRunKey(Registry.CurrentUser, "HKCU", RunKeyPath, StartupEntrySource.RegistryRunCurrentUser, results);
+            ReadRunKey(Registry.LocalMachine, "HKLM", RunKeyPath, StartupEntrySource.RegistryRunLocalMachine, results);
+            ReadRunKey(Registry.LocalMachine, "HKLM", Wow64RunKeyPath, StartupEntrySource.RegistryRunLocalMachine, results);
+            return results;
+        }
+
+        private static void ReadRunKey(
+            RegistryKey root,
+            string hiveName,
+            string subKeyPath,
+            StartupEntrySource source,
+            List<RawStartupEntry> results)
+        {
+            try
+            {
+                using var key = root.OpenSubKey(subKeyPath, writable: false);
+                if (key == null) return;
+
+                foreach (string valueName in key.GetValueNames())
+                {
+                    if (string.IsNullOrWhiteSpace(valueName)) continue;
+                    string command = key.GetValue(valueName, string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames)?.ToString() ?? string.Empty;
+                    var kind = key.GetValueKind(valueName);
+
+                    results.Add(new RawStartupEntry
+                    {
+                        EntryId = $"run:{hiveName}:{subKeyPath}:{valueName}",
+                        DisplayName = valueName,
+                        Source = source,
+                        Location = $@"{hiveName}\{subKeyPath}\{valueName}",
+                        Command = command,
+                        IsEnabled = true,
+                        RegistryValueKind = kind.ToString(),
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Could not read {hiveName}\\{subKeyPath}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Default read-only Startup folder provider covering current-user and common startup folders.
+    /// </summary>
+    public sealed class WindowsStartupFolderInventoryProvider : IStartupFolderInventoryProvider
+    {
+        public IReadOnlyList<RawStartupEntry> EnumerateStartupFolderEntries()
+        {
+            var results = new List<RawStartupEntry>();
+            ReadFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), StartupEntrySource.StartupFolderCurrentUser, "user", results);
+            ReadFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), StartupEntrySource.StartupFolderCommon, "common", results);
+            return results;
+        }
+
+        private static void ReadFolder(string folderPath, StartupEntrySource source, string scopeTag, List<RawStartupEntry> results)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+                return;
+
+            try
+            {
+                foreach (string filePath in Directory.EnumerateFiles(folderPath))
+                {
+                    string fileName = Path.GetFileName(filePath);
+                    if (string.Equals(fileName, "desktop.ini", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    results.Add(new RawStartupEntry
+                    {
+                        EntryId = $"startupfolder:{scopeTag}:{fileName}",
+                        DisplayName = Path.GetFileNameWithoutExtension(fileName),
+                        Source = source,
+                        Location = filePath,
+                        Command = filePath,
+                        IsEnabled = true,
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Could not enumerate startup folder '{folderPath}': {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Default read-only Scheduled Task provider enumerating tasks with Boot or Logon triggers.
+    /// </summary>
+    public sealed class WindowsScheduledTaskInventoryProvider : IScheduledTaskInventoryProvider
+    {
+        public IReadOnlyList<RawStartupEntry> EnumerateScheduledTasks()
+        {
+            var results = new List<RawStartupEntry>();
+            try
+            {
+                var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+                if (schedulerType == null) return results;
+
+                dynamic scheduler = Activator.CreateInstance(schedulerType)!;
+                scheduler.Connect();
+                dynamic rootFolder = scheduler.GetFolder("\\");
+                WalkFolder(rootFolder, results);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Could not enumerate scheduled tasks: {ex.Message}");
+            }
+
+            return results;
+        }
+
+        private static void WalkFolder(dynamic folder, List<RawStartupEntry> results)
+        {
+            try
+            {
+                dynamic tasks = folder.GetTasks(0);
+                foreach (dynamic task in tasks)
+                {
+                    try
+                    {
+                        string path = (string)task.Path;
+                        string name = (string)task.Name;
+                        bool enabled = (bool)task.Enabled;
+                        string xml = (string)task.Xml;
+
+                        if (!HasStartupTrigger(xml, out string command, out string? author))
+                            continue;
+
+                        results.Add(new RawStartupEntry
+                        {
+                            EntryId = $"task:{path}",
+                            DisplayName = name,
+                            Source = StartupEntrySource.ScheduledTask,
+                            Location = path,
+                            Command = command,
+                            Publisher = author,
+                            IsEnabled = enabled,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[StartupInventory] Skipping scheduled task: {ex.Message}");
+                    }
+                }
+
+                dynamic subFolders = folder.GetFolders(0);
+                foreach (dynamic sub in subFolders)
+                    WalkFolder(sub, results);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Skipping task folder: {ex.Message}");
+            }
+        }
+
+        private static bool HasStartupTrigger(string xml, out string command, out string? author)
+        {
+            command = string.Empty;
+            author = null;
+            if (string.IsNullOrWhiteSpace(xml)) return false;
+
+            var doc = XDocument.Parse(xml);
+            var root = doc.Root;
+            if (root == null) return false;
+
+            var ns = root.Name.Namespace;
+            var triggers = root.Element(ns + "Triggers");
+            if (triggers == null) return false;
+
+            bool hasBootOrLogon = triggers.Element(ns + "BootTrigger") != null ||
+                                  triggers.Element(ns + "LogonTrigger") != null;
+            if (!hasBootOrLogon) return false;
+
+            author = root.Element(ns + "RegistrationInfo")?.Element(ns + "Author")?.Value;
+            var exec = root.Element(ns + "Actions")?.Element(ns + "Exec");
+            if (exec != null)
+            {
+                string exe = exec.Element(ns + "Command")?.Value.Trim() ?? string.Empty;
+                string args = exec.Element(ns + "Arguments")?.Value.Trim() ?? string.Empty;
+                command = string.IsNullOrEmpty(args) ? exe : $"{exe} {args}";
+            }
+
+            return true;
+        }
+    }
+}
