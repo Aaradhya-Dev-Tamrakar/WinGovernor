@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "version": "2.6.7",
+  "candidateCommitSha": "9c14180ec0d6dd767b5f6fbc7fbb8a9300e267a6",
+  "artifacts": {
+    "win-x64": {
+      "filename": "WinGovernor.exe",
+      "sha256": "296ffdb6e4fca95072db7a795b8d2ebd96c9e9101834951dc98b48a1c1bd9ef4"
+    },
+    "win-x86": {
+      "filename": "WinGovernor-x86.exe",
+      "sha256": "e1010b1028a3e5e237430028939da90aa11640ce24d028490cc27ff1103b0732"
+    }
+  },
+  "evidence": [
+    {
+      "environmentType": "vm",
+      "environmentId": "win11-x64-vm",
+      "architecture": "x64",
+      "osEdition": "Windows 11 Pro",
+      "osBuild": "26300.9457",
+      "artifactSha256": "296ffdb6e4fca95072db7a795b8d2ebd96c9e9101834951dc98b48a1c1bd9ef4",
+      "testedAtUtc": "2026-12-27T08:11:12Z",
+      "scenarios": [
+        "clean-install-acl",
+        "autostart-sign-in",
+        "tweak-apply-revert",
+        "turbo-boost-recovery",
+        "hardware-skip",
+        "telemetry-consent-privacy"
+      ],
+      "smokeChecks": {
+        "returnToStableAndAuto": true,
+        "updateRollbackBakCleaned": false,
+        "quietUninstallExitCode": 0,
+        "diagnosticsCli": "skipped_not_bundled"
+      },
+      "status": "pass",
+      "recoveryVerified": true,
+      "noCrashOrDataLoss": true,
+      "issueRef": "#141"
+    },
+    {
+      "environmentType": "physical",
+      "environmentId": "win11-x64-laptop-26300",
+      "architecture": "x64",
+      "osEdition": "Windows 11 Home Single Language",
+      "osBuild": "26300.10251",
+      "artifactSha256": "296ffdb6e4fca95072db7a795b8d2ebd96c9e9101834951dc98b48a1c1bd9ef4",
+      "testedAtUtc": "2026-12-27T08:16:25Z",
+      "scenarios": [
+        "tweak-apply-revert",
+        "turbo-boost-recovery",
+        "hardware-skip",
+        "telemetry-consent-privacy"
+      ],
+      "smokeChecks": {
+        "settingsAndUpdateUxOk": true,
+        "diagnosticsCli": "skipped_not_bundled"
+      },
+      "status": "pass",
+      "recoveryVerified": true,
+      "noCrashOrDataLoss": true,
+      "issueRef": "#140"
+    }
+  ]
+}
