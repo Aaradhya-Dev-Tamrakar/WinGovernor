@@ -58,22 +58,32 @@
     }
     Assert-ProtectedPath $dir
 
-    if (Test-Path -LiteralPath $exe) { Assert-ProtectedPath $exe }
-    if ([Environment]::Is64BitOperatingSystem) {
-        $exeAsset = 'WinGovernor.exe'
-        $shaAsset = 'WinGovernor.exe.sha256'
-    } else {
-        $exeAsset = 'WinGovernor-x86.exe'
-        $shaAsset = 'WinGovernor-x86.exe.sha256'
+    function Get-ReleaseAssets([bool] $Is64BitOS) {
+        if ($Is64BitOS) {
+            return @{
+                Exe = 'WinGovernor.exe'
+                Sha = 'WinGovernor.exe.sha256'
+            }
+        }
+        return @{
+            Exe = 'WinGovernor-x86.exe'
+            Sha = 'WinGovernor-x86.exe.sha256'
+        }
     }
+
+    if (Test-Path -LiteralPath $exe) { Assert-ProtectedPath $exe }
+    $assets = Get-ReleaseAssets ([Environment]::Is64BitOperatingSystem)
+    $exeAsset = $assets.Exe
+    $shaAsset = $assets.Sha
     $tmp = Join-Path $dir ("WinGovernor-{0}.new" -f [guid]::NewGuid())
     $base = 'https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/latest/download'
     Write-Host "Installing the latest WinGovernor ($exeAsset) to $dir ..."
     try {
-        Invoke-WebRequest "$base/$exeAsset" -OutFile $tmp -UseBasicParsing
         $response = (Invoke-WebRequest "$base/$shaAsset" -UseBasicParsing).Content
         if ($response -is [byte[]]) { $response = [Text.Encoding]::ASCII.GetString($response) }
         $expected = ($response.Trim() -split '\s+')[0].ToLowerInvariant()
+        if ($expected -notmatch '^[0-9a-f]{64}$') { throw "Downloaded $shaAsset did not contain a valid SHA-256 checksum." }
+        Invoke-WebRequest "$base/$exeAsset" -OutFile $tmp -UseBasicParsing
         $actual = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected) { throw "Downloaded $exeAsset failed its SHA-256 check." }
 
