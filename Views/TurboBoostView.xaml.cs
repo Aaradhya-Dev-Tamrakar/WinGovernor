@@ -15,6 +15,7 @@ namespace WinGovernor.Views
         private readonly PowerPlanService _powerPlans = new();
         private readonly DispatcherTimer _timer;
         private int _uiTickCount = 0;
+        private int _hogRefreshInFlight;
         private bool _isSyncingToggles;
 
         public event Action<string>? OnStatusNotification;
@@ -62,13 +63,25 @@ namespace WinGovernor.Views
             UpdateMemoryUi();
             UpdateCpuUi();
 
-            ThemeService.ThemeChanged += _ =>
+            ThemeService.ThemeChanged += theme =>
             {
                 ProfileChanged(_turboBoost.ActiveProfile);
-                UpdateCpuUi();
+                if (Dispatcher.CheckAccess())
+                {
+                    UpdateCpuUi();
+                }
+                else
+                {
+                    _ = Dispatcher.InvokeAsync(UpdateCpuUi);
+                }
             };
 
-            Loaded += (s, e) => { RootScrollViewer.ScrollToTop(); _ = RefreshPowerPlansAsync(); };
+            Loaded += (s, e) =>
+            {
+                RootScrollViewer.ScrollToTop();
+                _ = RefreshPowerPlansAsync();
+                RefreshTopCpuHogs();
+            };
         }
 
         private async System.Threading.Tasks.Task RefreshPowerPlansAsync()
@@ -196,10 +209,42 @@ namespace WinGovernor.Views
             }
 
             _uiTickCount++;
-            if (_uiTickCount % 2 == 0) // refresh hog list every 2 seconds
+            if (_uiTickCount % 2 == 0) // refresh hog list every 2 seconds off the UI thread
             {
-                var hogs = _cpuOptimizer.GetTopCpuHogs(4);
-                IcTopCpuHogs.ItemsSource = hogs;
+                RefreshTopCpuHogs();
+            }
+        }
+
+        private void RefreshTopCpuHogs()
+        {
+            if (!IsLoaded) return;
+            if (System.Threading.Interlocked.CompareExchange(ref _hogRefreshInFlight, 1, 0) != 0) return;
+
+            _ = RefreshTopCpuHogsAsync();
+        }
+
+        private async System.Threading.Tasks.Task RefreshTopCpuHogsAsync()
+        {
+            try
+            {
+                var hogs = await _cpuOptimizer.GetTopCpuHogsAsync(4).ConfigureAwait(false);
+                if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (IsLoaded)
+                    {
+                        IcTopCpuHogs.ItemsSource = hogs;
+                    }
+                });
+            }
+            catch
+            {
+                // Ignore transient sampling errors during UI refresh.
+            }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _hogRefreshInFlight, 0);
             }
         }
 

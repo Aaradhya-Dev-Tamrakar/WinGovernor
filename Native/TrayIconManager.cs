@@ -73,11 +73,16 @@ namespace WinGovernor.Native
 
         private const int SM_CXSMICON = 49;
 
+        internal const int MaxTooltipLength = 127;
+        internal const int MaxInfoTitleLength = 63;
+        internal const int MaxInfoTextLength = 255;
+
         private readonly Window _window;
         private IntPtr _hWnd;
         private IntPtr _hIcon;
         private IntPtr _notifyIcon;
         private bool _isAdded;
+        private bool _disposed;
         private ContextMenu _contextMenu;
         private HwndSource? _hwndSource;
 
@@ -98,12 +103,48 @@ namespace WinGovernor.Native
             ThemeService.ThemeChanged += OnThemeChanged;
         }
 
-        private void OnThemeChanged(AppTheme _)
+        internal void OnThemeChanged(AppTheme theme)
         {
+            if (_disposed) return;
+
+            var dispatcher = _window.Dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+
+            if (dispatcher.CheckAccess())
+            {
+                RebuildContextMenu();
+            }
+            else
+            {
+                _ = dispatcher.InvokeAsync(RebuildContextMenu);
+            }
+        }
+
+        private void RebuildContextMenu()
+        {
+            if (_disposed) return;
+
             _contextMenu.IsOpen = false;
             _statusText = new TextBlock();
             _profileItems.Clear();
             _contextMenu = CreateContextMenu();
+        }
+
+        internal static string ClampBalloonText(string? value, int maxLength)
+        {
+            if (string.IsNullOrEmpty(value) || maxLength <= 0)
+                return string.Empty;
+
+            if (value.Length <= maxLength)
+                return value;
+
+            // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+            int cut = maxLength;
+            if (char.IsHighSurrogate(value[cut - 1]))
+                cut--;
+
+            return value.Substring(0, cut);
         }
 
         public void Initialize()
@@ -225,7 +266,7 @@ namespace WinGovernor.Native
                 hWnd = _hWnd,
                 uID = 1001,
                 uFlags = NIF_TIP,
-                szTip = tooltip.Length > 127 ? tooltip.Substring(0, 127) : tooltip
+                szTip = ClampBalloonText(tooltip, MaxTooltipLength)
             };
             Shell_NotifyIcon(NIM_MODIFY, ref data);
         }
@@ -241,8 +282,8 @@ namespace WinGovernor.Native
                 hWnd = _hWnd,
                 uID = 1001,
                 uFlags = NIF_INFO,
-                szInfoTitle = title,
-                szInfo = text,
+                szInfoTitle = ClampBalloonText(title, MaxInfoTitleLength),
+                szInfo = ClampBalloonText(text, MaxInfoTextLength),
                 dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON,
                 hBalloonIcon = _notifyIcon
             };
@@ -379,6 +420,7 @@ namespace WinGovernor.Native
         {
             if (disposing)
             {
+                _disposed = true;
                 ThemeService.ThemeChanged -= OnThemeChanged;
                 if (_hwndSource != null)
                 {
