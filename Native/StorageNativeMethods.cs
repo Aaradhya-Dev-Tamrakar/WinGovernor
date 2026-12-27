@@ -118,6 +118,7 @@ namespace WinGovernor.Native
         private const int FIND_FIRST_EX_LARGE_FETCH = 2;
         private const int ERROR_NO_MORE_FILES = 18;
         private const uint VOLUME_NAME_DOS = 0x0;
+        internal const int ExtendedPathThreshold = 240;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         internal struct WIN32_FIND_DATAW
@@ -230,26 +231,58 @@ namespace WinGovernor.Native
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool CloseHandle(IntPtr hObject);
 
+        internal static string ToExtendedPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return path;
+
+            // Never rewrite UNC, device, or already-prefixed paths.
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+                return path;
+
+            string normalized = path.Replace('/', '\\');
+            if (normalized.Length < 3 || !char.IsAsciiLetter(normalized[0]) || normalized[1] != ':' || normalized[2] != '\\')
+                return path;
+
+            if (normalized.Length < ExtendedPathThreshold)
+                return normalized;
+
+            string full = Path.GetFullPath(normalized);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal))
+                return full;
+
+            return @"\\?\" + full;
+        }
+
         public static string ExpandLongPath(string path)
         {
-            if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(path)
+                || path.StartsWith(@"\\", StringComparison.Ordinal)
+                || path.StartsWith("//", StringComparison.Ordinal))
                 return path; // refused later; never touch the network
 
+            string nativePath = ToExtendedPath(path);
             var buffer = new StringBuilder(32768);
-            uint length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
-            return length > 0 && length < buffer.Capacity ? buffer.ToString() : path;
+            uint length = GetLongPathNameW(nativePath, buffer, (uint)buffer.Capacity);
+            return length > 0 && length < buffer.Capacity ? StripExtendedPrefix(buffer.ToString()) : path;
         }
 
         public static bool TryGetFileAttributes(string path, out uint attributes)
         {
-            attributes = GetFileAttributesW(path);
+            if (string.IsNullOrEmpty(path))
+            {
+                attributes = INVALID_FILE_ATTRIBUTES;
+                return false;
+            }
+
+            attributes = GetFileAttributesW(ToExtendedPath(path));
             return attributes != INVALID_FILE_ATTRIBUTES;
         }
 
         public static PinnedDirectoryHandle PinDirectory(string path)
         {
             SafeFileHandle handle = CreateFileW(
-                path,
+                ToExtendedPath(path),
                 FILE_LIST_DIRECTORY,
                 FILE_SHARE_READ | FILE_SHARE_WRITE, // deny FILE_SHARE_DELETE
                 IntPtr.Zero,
@@ -285,7 +318,8 @@ namespace WinGovernor.Native
         public static List<StorageDirectoryEntry> EnumerateDirectoryEntries(string directoryPath)
         {
             var entries = new List<StorageDirectoryEntry>();
-            string pattern = directoryPath.EndsWith('\\') ? directoryPath + "*" : directoryPath + @"\*";
+            string nativeDir = ToExtendedPath(directoryPath);
+            string pattern = nativeDir.EndsWith('\\') ? nativeDir + "*" : nativeDir + @"\*";
             IntPtr findHandle = FindFirstFileExW(
                 pattern,
                 FindExInfoBasic,
@@ -332,7 +366,8 @@ namespace WinGovernor.Native
 
         private static string NormalizeForComparison(string path)
         {
-            string full = Path.GetFullPath(path);
+            string stripped = StripExtendedPrefix(path);
+            string full = Path.GetFullPath(stripped);
             string? root = Path.GetPathRoot(full);
             if (root != null && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
                 return full;
