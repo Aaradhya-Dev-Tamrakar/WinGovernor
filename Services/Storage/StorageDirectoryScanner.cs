@@ -25,6 +25,15 @@ namespace WinGovernor.Services.Storage
             long buildBytes = 0;
             long totalBytes = 0;
 
+            if (string.IsNullOrWhiteSpace(job.Path)
+                || job.Path.StartsWith(@"\\", StringComparison.Ordinal)
+                || job.Path.StartsWith("//", StringComparison.Ordinal))
+            {
+                return new DirectoryInspectResult(
+                    Array.Empty<StoragePartitionJob>(),
+                    new StorageInventorySummary { Excluded = 1 });
+            }
+
             bool isDriveRoot = StorageScanPolicy.IsDriveRoot(job.Path);
             try
             {
