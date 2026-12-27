@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using WinGovernor.Models;
@@ -196,22 +197,45 @@ namespace WinGovernor.Services
             return hung;
         }
 
-        private static DateTime? TryGetStartTime(int pid)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr hProcess, out NativeMethods.FILETIME creationTime,
+            out NativeMethods.FILETIME exitTime, out NativeMethods.FILETIME kernelTime, out NativeMethods.FILETIME userTime);
+
+        private static DateTime? TryGetStartTimeNative(int pid)
+        {
+            IntPtr hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero) return null;
+            try
+            {
+                if (!GetProcessTimes(hProc, out var creationTime, out _, out _, out _)) return null;
+                return DateTime.FromFileTime((long)creationTime.ToUlong());
+            }
+            catch { return null; }
+            finally { NativeMethods.CloseHandle(hProc); }
+        }
+
+        internal static DateTime? TryGetStartTime(int pid)
         {
             try
             {
                 using var p = Process.GetProcessById(pid);
                 return p.StartTime;
             }
-            catch { return null; }
+            catch
+            {
+                return TryGetStartTimeNative(pid);
+            }
         }
 
-        /// <summary>True if the process in the record is still running (same PID and start time).</summary>
-        private static bool IsSameProcessAlive(HungProcessRecord record)
+        internal static bool IsMatchingProcessStart(DateTime? recordedStartTime, DateTime? currentStartTime) =>
+            recordedStartTime != null && currentStartTime != null && recordedStartTime == currentStartTime;
+
+        /// <summary>True if the process in the record is still running (same PID and start time). Fails closed when start time is unknown.</summary>
+        internal static bool IsSameProcessAlive(HungProcessRecord record, Func<int, DateTime?>? startTimeLookup = null)
         {
-            var start = TryGetStartTime(record.PID);
-            if (start == null) return false;
-            return record.ProcessStartTime == null || record.ProcessStartTime == start;
+            if (record.ProcessStartTime == null) return false;
+            var start = (startTimeLookup ?? TryGetStartTime)(record.PID);
+            return IsMatchingProcessStart(record.ProcessStartTime, start);
         }
 
         private void Scan()
@@ -247,14 +271,18 @@ namespace WinGovernor.Services
                         using var p = Process.GetProcessById(pid);
                         procName = p.ProcessName;
                         description = procName;
-                        try { startTime = p.StartTime; } catch { }
+                        try { startTime = p.StartTime; } catch { startTime = TryGetStartTimeNative(pid); }
 
                         try { workingSetMB = p.WorkingSet64 / (1024.0 * 1024.0); } catch { }
                         try
                         {
-                            cpuPercent = Math.Round(p.TotalProcessorTime.TotalMilliseconds /
-                                (Environment.ProcessorCount * (DateTime.Now - p.StartTime).TotalMilliseconds) * 100.0, 1);
-                            if (double.IsNaN(cpuPercent) || double.IsInfinity(cpuPercent)) cpuPercent = 0;
+                            DateTime? cpuStart = startTime ?? TryGetStartTimeNative(pid);
+                            if (cpuStart is { } st)
+                            {
+                                cpuPercent = Math.Round(p.TotalProcessorTime.TotalMilliseconds /
+                                    (Environment.ProcessorCount * (DateTime.Now - st).TotalMilliseconds) * 100.0, 1);
+                                if (double.IsNaN(cpuPercent) || double.IsInfinity(cpuPercent)) cpuPercent = 0;
+                            }
                         }
                         catch { }
                     }
@@ -368,11 +396,21 @@ namespace WinGovernor.Services
             bool killed = false, reopen = false;
             try
             {
+                if (record.ProcessStartTime == null)
+                {
+                    Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: missing recorded start time");
+                    return false; // finally: closed as exited
+                }
+
                 using var proc = Process.GetProcessById(pid);
 
-                if (record.ProcessStartTime != null && proc.StartTime != record.ProcessStartTime)
+                DateTime? currentStartTime;
+                try { currentStartTime = proc.StartTime; }
+                catch { currentStartTime = TryGetStartTimeNative(pid); }
+
+                if (!IsMatchingProcessStart(record.ProcessStartTime, currentStartTime))
                 {
-                    Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: PID now belongs to another process");
+                    Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: PID now belongs to another process or start time unavailable");
                     return false; // finally: closed as exited
                 }
 

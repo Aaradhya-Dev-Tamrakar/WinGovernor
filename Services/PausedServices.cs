@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Security;
 using System.ServiceProcess;
 using Microsoft.Win32;
 
@@ -51,7 +52,7 @@ namespace WinGovernor.Services
                 {
                     return _pauseService(name, () =>
                     {
-                        Save(Names.Append(name)); // before stopping it, so a crash in between is covered
+                        Save(Names.Append(name), throwOnAccessDenied: true); // before stopping it, so a crash in between is covered
                         recorded = true;
                     });
                 }
@@ -70,9 +71,11 @@ namespace WinGovernor.Services
             lock (_lock)
             {
                 _shuttingDown |= shuttingDown;
+                var names = Names;
+                if (names.Count == 0) return [];
                 var restored = new List<string>();
                 var failed = new List<string>();
-                foreach (var name in Names)
+                foreach (var name in names)
                 {
                     try
                     {
@@ -115,17 +118,24 @@ namespace WinGovernor.Services
             if (service.Status == ServiceControllerStatus.Stopped) service.Start();
         }
 
-        private void Save(IEnumerable<string> names)
+        private void Save(IEnumerable<string> names, bool throwOnAccessDenied = false)
         {
             var list = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (list.Length == 0)
+            try
             {
-                using var existing = root.OpenSubKey(keyPath, writable: true);
-                existing?.DeleteValue(ValueName, throwOnMissingValue: false);
-                return;
+                if (list.Length == 0)
+                {
+                    using var existing = root.OpenSubKey(keyPath, writable: true);
+                    existing?.DeleteValue(ValueName, throwOnMissingValue: false);
+                    return;
+                }
+                using var key = root.CreateSubKey(keyPath);
+                key.SetValue(ValueName, list, RegistryValueKind.MultiString);
             }
-            using var key = root.CreateSubKey(keyPath);
-            key.SetValue(ValueName, list, RegistryValueKind.MultiString);
+            catch (Exception ex) when (!throwOnAccessDenied && ex is UnauthorizedAccessException or SecurityException)
+            {
+                Debug.WriteLine($"[PausedServices] Could not update paused services record: {ex.Message}");
+            }
         }
     }
 }

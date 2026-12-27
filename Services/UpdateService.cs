@@ -240,7 +240,7 @@ namespace WinGovernor.Services
             if (managedInstall && !ManagedInstall.IsProtectedExecutable(current))
                 throw new UnauthorizedAccessException("WinGovernor's install permissions are unsafe. Reinstall from an administrator PowerShell window.");
             string staged = managedInstall ? $"{current}.{Guid.NewGuid():N}.new" : current + ".new";
-            string backup = current + ".bak"; // App.StopStaleInstancesAndCleanBak deletes this on the next start
+            string backup = $"{current}.{Guid.NewGuid():N}.bak"; // App.StopStaleInstancesAndCleanBak deletes this on the next start
 
             // A dev build next to WinGovernor.dll would break if only its exe were swapped for a single-file release.
             if (File.Exists(Path.ChangeExtension(current, ".dll")))
@@ -268,17 +268,7 @@ namespace WinGovernor.Services
                 if (canProceed != null && !canProceed())
                     throw new OperationCanceledException("Update deferred because the app is no longer idle.");
 
-                // A running exe can be renamed but not overwritten.
-                File.Move(current, backup, overwrite: true);
-                try
-                {
-                    File.Move(staged, current);
-                }
-                catch
-                {
-                    File.Move(backup, current);
-                    throw;
-                }
+                SwapWithRollback(current, staged, backup);
             }
             finally
             {
@@ -298,6 +288,30 @@ namespace WinGovernor.Services
             {
                 // The swap already succeeded on disk; keep PendingUpdatedNotice and report a relaunch error, not a failed install.
                 throw new UpdateRelaunchException("Update installed, but WinGovernor could not relaunch automatically. Restart WinGovernor to finish.", ex);
+            }
+        }
+
+        internal static void SwapWithRollback(string current, string staged, string backup, Action<string, string>? moveFile = null)
+        {
+            moveFile ??= (src, dst) => File.Move(src, dst, overwrite: true);
+
+            // A running exe can be renamed but not overwritten.
+            File.Move(current, backup, overwrite: true);
+            try
+            {
+                moveFile(staged, current);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    File.Move(backup, current);
+                }
+                catch (Exception rollbackEx)
+                {
+                    Debug.WriteLine($"[Update] Rollback failed ({backup} -> {current}): {rollbackEx.Message} (original error: {ex.Message})");
+                }
+                throw;
             }
         }
 

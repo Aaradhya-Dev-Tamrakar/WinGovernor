@@ -105,4 +105,26 @@ public sealed class PausedServicesTests : IDisposable
         using var keyAfterRestore = Registry.CurrentUser.OpenSubKey(_keyPath)!;
         Assert.Equal(["Retry"], Assert.IsType<string[]>(keyAfterRestore.GetValue(ValueName)));
     }
+
+    [Fact]
+    public void RestoreAll_returns_empty_early_when_nothing_is_paused()
+    {
+        bool restoreCalled = false;
+        var paused = new PausedServices(Registry.CurrentUser, _keyPath + @"\Missing", ["Allowed"],
+            (_, _) => false, _ => restoreCalled = true);
+
+        Assert.Empty(paused.RestoreAll());
+        Assert.False(restoreCalled);
+        Assert.Null(Registry.CurrentUser.OpenSubKey(_keyPath + @"\Missing"));
+    }
+
+    [Fact]
+    public void RestoreAll_on_missing_hklm_key_returns_empty_without_throwing()
+    {
+        string missingHklm = $@"SOFTWARE\WinGovernor.Tests.NonExistent.{Guid.NewGuid():N}";
+        var paused = new PausedServices(Registry.LocalMachine, missingHklm, ["Allowed"],
+            (_, _) => false, _ => throw new InvalidOperationException("Should not be called."));
+
+        Assert.Empty(paused.RestoreAll());
+    }
 }
