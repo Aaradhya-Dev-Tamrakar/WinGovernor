@@ -197,20 +197,111 @@
                 </StackPanel>
             </Border>
 
-            <!-- 4. AI Advisor (placeholder for #174) -->
+            <!-- 4. AI Advisor (optional, off by default) -->
             <Border Style="{StaticResource CardPanel}" Padding="20,16" Margin="0,0,0,8">
-                <DockPanel>
-                    <Border DockPanel.Dock="Right" CornerRadius="4" Background="{DynamicResource BadgeBgDefault}" BorderBrush="{DynamicResource BorderCard}"
-                            BorderThickness="1" Padding="10,4" VerticalAlignment="Center" Margin="16,0,0,0">
-                        <TextBlock Text="Planned (#174)" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}"/>
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <controls:ToggleSwitch x:Name="ToggleAdvisorEnabled" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                               CheckedChanged="ToggleAdvisorEnabled_CheckedChanged"
+                                               AutomationProperties.Name="Enable optional BYOK AI Advisor"/>
+                        <Border DockPanel.Dock="Right" CornerRadius="4" Background="{DynamicResource BadgeBgDefault}" BorderBrush="{DynamicResource BorderCard}"
+                                BorderThickness="1" Padding="10,3" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock x:Name="TxtAdvisorBadge" Text="Off by default" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}"/>
+                        </Border>
+                        <StackPanel Margin="0,0,16,0">
+                            <TextBlock Text="AI ADVISOR (OPTIONAL, BYOK)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Explain Unknown storage groups with your own API key" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <TextBlock Text="Disabled by default. Normal scans remain 100% local, deterministic, and make zero network requests."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- Consent disclosure -->
+                    <Border Background="{DynamicResource BgCardSubtle}" BorderBrush="{DynamicResource BorderCard}" BorderThickness="1" CornerRadius="6" Padding="14,10" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Data disclosure (required before first outbound call)" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="TxtAdvisorDisclosure" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                            <CheckBox x:Name="ChkAdvisorConsent" Foreground="{DynamicResource TextPrimary}" FontSize="12"
+                                      Content="I understand and allow sending Unknown group metadata when I run the advisor"
+                                      Checked="ChkAdvisorConsent_Changed" Unchecked="ChkAdvisorConsent_Changed"
+                                      AutomationProperties.Name="Accept AI Advisor metadata disclosure"/>
+                        </StackPanel>
                     </Border>
-                    <StackPanel>
-                        <TextBlock Text="AI ADVISOR (OPTIONAL)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
-                        <TextBlock Text="Coming in a later update" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                        <TextBlock Text="Optional bring-your-own-key advisor for explaining Unknown storage groups is tracked in issue #174. Normal scans remain 100% local, deterministic, and make zero network requests."
-                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+
+                    <!-- Endpoint & Model -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="OpenAI-compatible base URL" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtAdvisorBaseUrl" Style="{StaticResource DarkTextBox}"
+                                     LostFocus="TxtAdvisorEndpoint_LostFocus"
+                                     AutomationProperties.Name="AI Advisor base URL"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Model name" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtAdvisorModel" Style="{StaticResource DarkTextBox}"
+                                     LostFocus="TxtAdvisorEndpoint_LostFocus"
+                                     AutomationProperties.Name="AI Advisor model name"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Single DPAPI-protected API key -->
+                    <StackPanel Margin="0,0,0,12">
+                        <TextBlock Text="API key (stored encrypted with Windows DPAPI for the current user; single key only)" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,4"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="PwdAdvisorApiKey" Grid.Column="0"
+                                         Background="{DynamicResource BgCardSubtle}" Foreground="{DynamicResource TextPrimary}"
+                                         BorderBrush="{DynamicResource BorderCard}" BorderThickness="1"
+                                         Padding="10,6" FontSize="12.5" VerticalContentAlignment="Center"
+                                         AutomationProperties.Name="AI Advisor API key"/>
+                            <Button x:Name="BtnSaveAdvisorKey" Grid.Column="1" Content="Save key" Style="{StaticResource SecondaryButton}"
+                                    Padding="12,6" FontSize="12" Margin="8,0,0,0" Click="BtnSaveAdvisorKey_Click"
+                                    AutomationProperties.Name="Save API key securely"/>
+                            <Button x:Name="BtnClearAdvisorKey" Grid.Column="2" Content="Clear key" Style="{StaticResource SecondaryButton}"
+                                    Padding="12,6" FontSize="12" Margin="8,0,0,0" Click="BtnClearAdvisorKey_Click"
+                                    AutomationProperties.Name="Clear saved API key"/>
+                        </Grid>
+                        <TextBlock x:Name="TxtAdvisorKeyState" Text="No API key stored." FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                     </StackPanel>
-                </DockPanel>
+
+                    <!-- Max Unknown groups cap -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock x:Name="TxtAdvisorMaxGroups" DockPanel.Dock="Right" Text="10 groups" FontSize="12" FontWeight="SemiBold"
+                                       FontFamily="Cascadia Code, Consolas, Courier New" Foreground="{DynamicResource TextPrimary}"/>
+                            <StackPanel>
+                                <TextBlock Text="Max Unknown groups per request" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                <TextBlock Text="Caps outbound metadata payload size (1–25 groups, default 10)." FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Slider x:Name="SliderAdvisorMaxGroups" Grid.Row="1" Minimum="1" Maximum="25" TickFrequency="1" IsSnapToTickEnabled="True"
+                                ValueChanged="SliderAdvisorMaxGroups_ValueChanged"
+                                AutomationProperties.Name="Maximum Unknown groups per AI Advisor request"/>
+                    </Grid>
+
+                    <!-- Test connection -->
+                    <DockPanel>
+                        <Button x:Name="BtnTestAdvisorConnection" DockPanel.Dock="Right" Content="Test connection" Style="{StaticResource SecondaryButton}"
+                                Padding="14,6" FontSize="12" Click="BtnTestAdvisorConnection_Click"
+                                AutomationProperties.Name="Test AI Advisor endpoint connection"/>
+                        <TextBlock x:Name="TxtAdvisorStatus" Text="Advisor is disabled — zero network calls will be made."
+                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
+                    </DockPanel>
+                </StackPanel>
             </Border>
         </StackPanel>
     </ScrollViewer>

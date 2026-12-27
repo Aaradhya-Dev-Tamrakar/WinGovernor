@@ -1,7 +1,10 @@
 using System;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
+using WinGovernor.Models;
 using WinGovernor.Services;
+using WinGovernor.Services.Storage;
 
 namespace WinGovernor.Views
 {
@@ -11,6 +14,8 @@ namespace WinGovernor.Views
         private readonly CpuOptimizerService _cpuOptimizer;
         private readonly HungProcessWatchdogService _hungWatchdog;
         private readonly StartupManagerService _startupManager;
+        private readonly AdvisorSecretStore _secretStore = new();
+        private static readonly HttpClient SharedAdvisorHttpClient = new() { Timeout = TimeSpan.FromSeconds(20) };
         private bool _isRefreshing = true;
 
         public event Action<string>? OnStatusNotification;
@@ -116,6 +121,23 @@ namespace WinGovernor.Views
                 int workerTimeout = AppPreferences.StorageWorkerTimeoutSeconds;
                 SliderWorkerTimeout.Value = workerTimeout;
                 TxtWorkerTimeout.Text = FormatTimeout(workerTimeout);
+
+                // AI Advisor (optional, off by default)
+                bool advisorEnabled = AppPreferences.AdvisorEnabled;
+                ToggleAdvisorEnabled.IsChecked = advisorEnabled;
+                TxtAdvisorBadge.Text = advisorEnabled ? "Enabled" : "Off by default";
+                TxtAdvisorDisclosure.Text = StorageAdvisorConstants.ConsentDisclosure;
+                ChkAdvisorConsent.IsChecked = AppPreferences.AdvisorConsentAccepted;
+                TxtAdvisorBaseUrl.Text = AppPreferences.AdvisorBaseUrl;
+                TxtAdvisorModel.Text = AppPreferences.AdvisorModel;
+
+                int maxGroups = AppPreferences.AdvisorMaxGroupsPerRequest;
+                SliderAdvisorMaxGroups.Value = maxGroups;
+                TxtAdvisorMaxGroups.Text = maxGroups == 1 ? "1 group" : $"{maxGroups} groups";
+
+                UpdateAdvisorKeyState();
+                if (!advisorEnabled)
+                    TxtAdvisorStatus.Text = "Advisor is disabled — zero network calls will be made.";
             }
             finally
             {
@@ -215,6 +237,119 @@ namespace WinGovernor.Views
             TxtWorkerTimeout.Text = FormatTimeout(seconds);
             if (_isRefreshing) return;
             AppPreferences.StorageWorkerTimeoutSeconds = seconds;
+        }
+
+        private void ToggleAdvisorEnabled_CheckedChanged(object sender, RoutedPropertyChangedEventArgs<bool> e)
+        {
+            if (_isRefreshing) return;
+            AppPreferences.AdvisorEnabled = e.NewValue;
+            TxtAdvisorBadge.Text = e.NewValue ? "Enabled" : "Off by default";
+            TxtAdvisorStatus.Text = e.NewValue
+                ? "Advisor enabled. Outbound calls occur only when you click Explain Unknown groups or Test connection."
+                : "Advisor is disabled — zero network calls will be made.";
+            OnStatusNotification?.Invoke(e.NewValue
+                ? "Optional BYOK AI Advisor enabled."
+                : "AI Advisor disabled (zero network calls).");
+        }
+
+        private void ChkAdvisorConsent_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_isRefreshing) return;
+            bool accepted = ChkAdvisorConsent.IsChecked == true;
+            AppPreferences.AdvisorConsentAccepted = accepted;
+        }
+
+        private void TxtAdvisorEndpoint_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (_isRefreshing) return;
+            AppPreferences.AdvisorBaseUrl = TxtAdvisorBaseUrl.Text;
+            AppPreferences.AdvisorModel = TxtAdvisorModel.Text;
+        }
+
+        private void SliderAdvisorMaxGroups_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (TxtAdvisorMaxGroups == null) return;
+            int maxGroups = Math.Clamp(
+                (int)Math.Round(e.NewValue),
+                StorageAdvisorConstants.MinGroupsPerRequest,
+                StorageAdvisorConstants.MaxGroupsPerRequest);
+            TxtAdvisorMaxGroups.Text = maxGroups == 1 ? "1 group" : $"{maxGroups} groups";
+            if (_isRefreshing) return;
+            AppPreferences.AdvisorMaxGroupsPerRequest = maxGroups;
+        }
+
+        private void BtnSaveAdvisorKey_Click(object sender, RoutedEventArgs e)
+        {
+            string entered = PwdAdvisorApiKey.Password;
+            if (string.IsNullOrWhiteSpace(entered))
+            {
+                TxtAdvisorStatus.Text = "Enter an API key before clicking Save key.";
+                return;
+            }
+
+            try
+            {
+                _secretStore.SaveApiKey(entered);
+                PwdAdvisorApiKey.Clear();
+                UpdateAdvisorKeyState();
+                TxtAdvisorStatus.Text = "API key encrypted with Windows DPAPI and saved.";
+                OnStatusNotification?.Invoke("AI Advisor API key saved securely.");
+            }
+            catch (Exception ex)
+            {
+                TxtAdvisorStatus.Text = $"Unable to save API key ({ex.GetType().Name}).";
+            }
+        }
+
+        private void BtnClearAdvisorKey_Click(object sender, RoutedEventArgs e)
+        {
+            _secretStore.ClearApiKey();
+            PwdAdvisorApiKey.Clear();
+            UpdateAdvisorKeyState();
+            TxtAdvisorStatus.Text = "Saved API key cleared.";
+            OnStatusNotification?.Invoke("AI Advisor API key cleared.");
+        }
+
+        private async void BtnTestAdvisorConnection_Click(object sender, RoutedEventArgs e)
+        {
+            AppPreferences.AdvisorBaseUrl = TxtAdvisorBaseUrl.Text;
+            AppPreferences.AdvisorModel = TxtAdvisorModel.Text;
+
+            var settings = new StorageAdvisorSettings(
+                Enabled: AppPreferences.AdvisorEnabled,
+                ConsentAccepted: ChkAdvisorConsent.IsChecked == true,
+                BaseUrl: AppPreferences.AdvisorBaseUrl,
+                Model: AppPreferences.AdvisorModel,
+                MaxGroupsPerRequest: AppPreferences.AdvisorMaxGroupsPerRequest);
+
+            string? keyOverride = string.IsNullOrWhiteSpace(PwdAdvisorApiKey.Password)
+                ? null
+                : PwdAdvisorApiKey.Password;
+
+            BtnTestAdvisorConnection.IsEnabled = false;
+            TxtAdvisorStatus.Text = "Testing connection...";
+            try
+            {
+                var service = new StorageAiAdvisorService(SharedAdvisorHttpClient, _secretStore, () => settings);
+                StorageAdvisorTestResult result = await service.TestConnectionAsync(settings, keyOverride);
+                TxtAdvisorStatus.Text = result.Message;
+                OnStatusNotification?.Invoke(result.Succeeded
+                    ? "AI Advisor connection verified."
+                    : $"AI Advisor test failed: {result.Message}");
+            }
+            finally
+            {
+                BtnTestAdvisorConnection.IsEnabled = true;
+            }
+        }
+
+        private void UpdateAdvisorKeyState()
+        {
+            bool hasKey = _secretStore.HasApiKey();
+            TxtAdvisorKeyState.Text = hasKey
+                ? "API key stored (encrypted with Windows DPAPI, CurrentUser scope)."
+                : "No API key stored.";
+            BtnClearAdvisorKey.IsEnabled = hasKey;
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -29,6 +30,9 @@ namespace WinGovernor.Views
 
         private readonly StorageInventoryEngine _engine = new();
         private readonly ObservableCollection<ClassificationRow> _rows = new();
+        private readonly ObservableCollection<StorageAdvisorSuggestion> _advisorSuggestions = new();
+        private static readonly HttpClient SharedAdvisorHttpClient = new() { Timeout = TimeSpan.FromSeconds(25) };
+        private IReadOnlyList<StorageClassificationItem> _lastClassified = Array.Empty<StorageClassificationItem>();
         private CancellationTokenSource? _activeScanCts;
         private bool _isScanning;
 
@@ -36,6 +40,7 @@ namespace WinGovernor.Views
         {
             InitializeComponent();
             GridClassifications.ItemsSource = _rows;
+            ListAdvisorSuggestions.ItemsSource = _advisorSuggestions;
         }
 
         internal static string FormatBytes(long bytes)
@@ -124,6 +129,10 @@ namespace WinGovernor.Views
             TxtProgress.Text = $"Scanning with up to {options.MaxWorkers} workers...";
             BorderUncertainty.Visibility = Visibility.Collapsed;
             _rows.Clear();
+            _advisorSuggestions.Clear();
+            _lastClassified = Array.Empty<StorageClassificationItem>();
+            ListAdvisorSuggestions.Visibility = Visibility.Collapsed;
+            BtnExplainUnknowns.IsEnabled = false;
             GridClassifications.Visibility = Visibility.Collapsed;
             TxtEmptyClassifications.Visibility = Visibility.Visible;
             TxtEmptyClassifications.Text = "Scanning...";
@@ -210,6 +219,7 @@ namespace WinGovernor.Views
             TxtElapsed.Text = FormatElapsed(summary.Elapsed);
 
             _rows.Clear();
+            _lastClassified = classified;
             foreach (StorageClassificationItem item in classified.OrderByDescending(static i => i.LogicalBytes))
             {
                 _rows.Add(new ClassificationRow(
@@ -238,6 +248,38 @@ namespace WinGovernor.Views
 
             TxtUncertainty.Text = string.Join(" ", notes);
             BorderUncertainty.Visibility = Visibility.Visible;
+
+            bool advisorEnabled = AppPreferences.AdvisorEnabled;
+            BtnExplainUnknowns.IsEnabled = advisorEnabled && unknownCount > 0;
+            TxtAdvisorStatus.Text = !advisorEnabled
+                ? "Off by default. Enable and configure in Settings to inspect Unknown group metadata."
+                : unknownCount == 0
+                    ? "No Unknown groups found in this scan."
+                    : $"{unknownCount} Unknown group{(unknownCount == 1 ? string.Empty : "s")} ready for optional metadata explanation.";
+        }
+
+        private async void BtnExplainUnknowns_Click(object sender, RoutedEventArgs e)
+        {
+            BtnExplainUnknowns.IsEnabled = false;
+            _advisorSuggestions.Clear();
+            ListAdvisorSuggestions.Visibility = Visibility.Collapsed;
+            TxtAdvisorStatus.Text = "Querying configured AI Advisor endpoint with Unknown metadata only...";
+            try
+            {
+                var service = new StorageAiAdvisorService(SharedAdvisorHttpClient, new AdvisorSecretStore());
+                StorageAdvisorResult result = await service.AnalyzeUnknownGroupsAsync(_lastClassified);
+                TxtAdvisorStatus.Text = result.Message;
+                foreach (StorageAdvisorSuggestion suggestion in result.Suggestions)
+                    _advisorSuggestions.Add(suggestion);
+                ListAdvisorSuggestions.Visibility = _advisorSuggestions.Count > 0
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
+            finally
+            {
+                bool hasUnknowns = _lastClassified.Any(static i => i.Classification.Confidence == StorageConfidence.Unknown);
+                BtnExplainUnknowns.IsEnabled = AppPreferences.AdvisorEnabled && hasUnknowns;
+            }
         }
     }
 }
