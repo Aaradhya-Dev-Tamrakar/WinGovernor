@@ -11,6 +11,11 @@ namespace WinGovernor.Services
         internal const string AutoUpdateValueName = "AutoUpdate";
         internal const string StorageMaxWorkersValueName = "StorageMaxWorkers";
         internal const string StorageWorkerTimeoutSecondsValueName = "StorageWorkerTimeoutSeconds";
+        internal const string AdvisorEnabledValueName = "AdvisorEnabled";
+        internal const string AdvisorConsentAcceptedValueName = "AdvisorConsentAccepted";
+        internal const string AdvisorBaseUrlValueName = "AdvisorBaseUrl";
+        internal const string AdvisorModelValueName = "AdvisorModel";
+        internal const string AdvisorMaxGroupsPerRequestValueName = "AdvisorMaxGroupsPerRequest";
 
         internal const int DefaultStorageMaxWorkers = 3;
         internal const int MinTimeoutSeconds = 30;
@@ -43,6 +48,39 @@ namespace WinGovernor.Services
 
         public static StorageScanOptions BuildScanOptions() =>
             BuildScanOptions(Registry.CurrentUser, DefaultKeyPath);
+
+        public static bool AdvisorEnabled
+        {
+            get => GetAdvisorEnabled(Registry.CurrentUser, DefaultKeyPath);
+            set => SetAdvisorEnabled(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static bool AdvisorConsentAccepted
+        {
+            get => GetAdvisorConsentAccepted(Registry.CurrentUser, DefaultKeyPath);
+            set => SetAdvisorConsentAccepted(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static string AdvisorBaseUrl
+        {
+            get => GetAdvisorBaseUrl(Registry.CurrentUser, DefaultKeyPath);
+            set => SetAdvisorBaseUrl(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static string AdvisorModel
+        {
+            get => GetAdvisorModel(Registry.CurrentUser, DefaultKeyPath);
+            set => SetAdvisorModel(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static int AdvisorMaxGroupsPerRequest
+        {
+            get => GetAdvisorMaxGroupsPerRequest(Registry.CurrentUser, DefaultKeyPath);
+            set => SetAdvisorMaxGroupsPerRequest(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static StorageAdvisorSettings BuildAdvisorSettings() =>
+            BuildAdvisorSettings(Registry.CurrentUser, DefaultKeyPath);
 
         internal static bool GetMinimizeToTray(RegistryKey root, string subKeyPath) =>
             GetInt(root, subKeyPath, MinimizeToTrayValueName, 1) != 0;
@@ -94,6 +132,69 @@ namespace WinGovernor.Services
             WorkerTimeout = TimeSpan.FromSeconds(GetStorageWorkerTimeoutSeconds(root, subKeyPath))
         };
 
+        internal static bool GetAdvisorEnabled(RegistryKey root, string subKeyPath) =>
+            GetInt(root, subKeyPath, AdvisorEnabledValueName, 0) != 0;
+
+        internal static void SetAdvisorEnabled(RegistryKey root, string subKeyPath, bool value) =>
+            SetInt(root, subKeyPath, AdvisorEnabledValueName, value ? 1 : 0);
+
+        internal static bool GetAdvisorConsentAccepted(RegistryKey root, string subKeyPath) =>
+            GetInt(root, subKeyPath, AdvisorConsentAcceptedValueName, 0) != 0;
+
+        internal static void SetAdvisorConsentAccepted(RegistryKey root, string subKeyPath, bool value) =>
+            SetInt(root, subKeyPath, AdvisorConsentAcceptedValueName, value ? 1 : 0);
+
+        internal static string GetAdvisorBaseUrl(RegistryKey root, string subKeyPath)
+        {
+            string value = GetString(root, subKeyPath, AdvisorBaseUrlValueName, StorageAdvisorConstants.DefaultBaseUrl);
+            return string.IsNullOrWhiteSpace(value) ? StorageAdvisorConstants.DefaultBaseUrl : value.Trim();
+        }
+
+        internal static void SetAdvisorBaseUrl(RegistryKey root, string subKeyPath, string value)
+        {
+            string normalized = string.IsNullOrWhiteSpace(value)
+                ? StorageAdvisorConstants.DefaultBaseUrl
+                : value.Trim();
+            SetString(root, subKeyPath, AdvisorBaseUrlValueName, normalized);
+        }
+
+        internal static string GetAdvisorModel(RegistryKey root, string subKeyPath)
+        {
+            string value = GetString(root, subKeyPath, AdvisorModelValueName, StorageAdvisorConstants.DefaultModel);
+            return string.IsNullOrWhiteSpace(value) ? StorageAdvisorConstants.DefaultModel : value.Trim();
+        }
+
+        internal static void SetAdvisorModel(RegistryKey root, string subKeyPath, string value)
+        {
+            string normalized = string.IsNullOrWhiteSpace(value)
+                ? StorageAdvisorConstants.DefaultModel
+                : value.Trim();
+            SetString(root, subKeyPath, AdvisorModelValueName, normalized);
+        }
+
+        internal static int GetAdvisorMaxGroupsPerRequest(RegistryKey root, string subKeyPath) =>
+            Math.Clamp(
+                GetInt(root, subKeyPath, AdvisorMaxGroupsPerRequestValueName, StorageAdvisorConstants.DefaultMaxGroupsPerRequest),
+                StorageAdvisorConstants.MinGroupsPerRequest,
+                StorageAdvisorConstants.MaxGroupsPerRequest);
+
+        internal static void SetAdvisorMaxGroupsPerRequest(RegistryKey root, string subKeyPath, int value) =>
+            SetInt(
+                root,
+                subKeyPath,
+                AdvisorMaxGroupsPerRequestValueName,
+                Math.Clamp(
+                    value,
+                    StorageAdvisorConstants.MinGroupsPerRequest,
+                    StorageAdvisorConstants.MaxGroupsPerRequest));
+
+        internal static StorageAdvisorSettings BuildAdvisorSettings(RegistryKey root, string subKeyPath) => new(
+            Enabled: GetAdvisorEnabled(root, subKeyPath),
+            ConsentAccepted: GetAdvisorConsentAccepted(root, subKeyPath),
+            BaseUrl: GetAdvisorBaseUrl(root, subKeyPath),
+            Model: GetAdvisorModel(root, subKeyPath),
+            MaxGroupsPerRequest: GetAdvisorMaxGroupsPerRequest(root, subKeyPath));
+
         private static int GetInt(RegistryKey root, string subKeyPath, string valueName, int defaultValue)
         {
             try
@@ -122,6 +223,31 @@ namespace WinGovernor.Services
             catch
             {
                 return false;
+            }
+        }
+
+        private static string GetString(RegistryKey root, string subKeyPath, string valueName, string defaultValue)
+        {
+            try
+            {
+                using RegistryKey? key = root.OpenSubKey(subKeyPath);
+                return key?.GetValue(valueName) is string value ? value : defaultValue;
+            }
+            catch
+            {
+                return defaultValue;
+            }
+        }
+
+        private static void SetString(RegistryKey root, string subKeyPath, string valueName, string value)
+        {
+            try
+            {
+                using RegistryKey? key = root.CreateSubKey(subKeyPath);
+                key?.SetValue(valueName, value, RegistryValueKind.String);
+            }
+            catch
+            {
             }
         }
     }
