@@ -9,9 +9,10 @@ namespace WinGovernor.Tests;
 public sealed class UpdateCheckTests
 {
     private static async Task<string?> Check(string current, bool insider, string stable, string[] feed,
-        string? withoutChecksum = null, string? withoutExe = null, Architecture architecture = Architecture.X64)
+        string? withoutChecksum = null, string? withoutExe = null, Architecture architecture = Architecture.X64,
+        string[]? missingAssets = null)
     {
-        var update = await UpdateService.CheckAsync(new HttpClient(new GitHub(stable, feed, withoutChecksum, withoutExe)),
+        var update = await UpdateService.CheckAsync(new HttpClient(new GitHub(stable, feed, withoutChecksum, withoutExe, missingAssets)),
             UpdateService.ParseTag(current)!, insider, architecture);
         if (update == null) return null;
         string version = UpdateService.Display(update.Version);
@@ -47,6 +48,35 @@ public sealed class UpdateCheckTests
     [InlineData(Architecture.Arm64, null)]
     public async Task Each_architecture_selects_its_own_asset_or_skips_if_unsupported(Architecture architecture, string? expected) =>
         Assert.Equal(expected, await Check("2.5.0", insider: false, "v2.6.0", [], architecture: architecture));
+
+    [Fact]
+    public async Task Missing_x86_asset_or_checksum_skips_release_for_x86_without_affecting_x64()
+    {
+        string[] missingX86Exe = ["/v2.6.0/WinGovernor-x86.exe"];
+        Assert.Equal("2.6.0", await Check("2.5.0", insider: false, "v2.6.0", [], architecture: Architecture.X64, missingAssets: missingX86Exe));
+        Assert.Null(await Check("2.5.0", insider: false, "v2.6.0", [], architecture: Architecture.X86, missingAssets: missingX86Exe));
+
+        string[] missingX86Sha = ["/v2.6.0/WinGovernor-x86.exe.sha256"];
+        Assert.Equal("2.6.0", await Check("2.5.0", insider: false, "v2.6.0", [], architecture: Architecture.X64, missingAssets: missingX86Sha));
+        Assert.Null(await Check("2.5.0", insider: false, "v2.6.0", [], architecture: Architecture.X86, missingAssets: missingX86Sha));
+    }
+
+    [Fact]
+    public async Task Insider_x86_falls_back_to_older_release_with_complete_x86_assets()
+    {
+        string[] missingNewerX86 = ["/v2.6.0.2/WinGovernor-x86.exe"];
+        Assert.Equal("2.6.0.1", await Check("2.6.0", insider: true, "v2.6.0", ["v2.6.0.2", "v2.6.0.1"],
+            architecture: Architecture.X86, missingAssets: missingNewerX86));
+    }
+
+    [Fact]
+    public async Task Unsupported_architecture_returns_null_without_network_requests()
+    {
+        var handler = new GitHub("v2.6.0", [], null, null, null);
+        var result = await UpdateService.CheckAsync(new HttpClient(handler), UpdateService.ParseTag("v2.5.0")!, insider: false, Architecture.Arm64);
+        Assert.Null(result);
+        Assert.Equal(0, handler.RequestCount);
+    }
 
     [Fact]
     public void Each_version_is_announced_once_and_nightlies_only_in_an_open_window()
@@ -223,10 +253,13 @@ public sealed class UpdateCheckTests
         Assert.Equal(expected, UpdateService.ShouldDiscardCheckResult(checkedInsider, currentInsider));
 
     /// <summary>Answers like github.com: /releases/latest redirects to the Stable tag, and the feed lists every release.</summary>
-    private sealed class GitHub(string stable, string[] feed, string? withoutChecksum, string? withoutExe) : HttpMessageHandler
+    private sealed class GitHub(string stable, string[] feed, string? withoutChecksum, string? withoutExe, string[]? missingAssets = null) : HttpMessageHandler
     {
+        public int RequestCount { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            RequestCount++;
             string url = request.RequestUri!.AbsoluteUri;
             var resp = new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request };
             if (url.EndsWith("/releases/latest"))
@@ -234,6 +267,8 @@ public sealed class UpdateCheckTests
             else if (url.EndsWith("/releases.atom"))
                 resp.Content = new StringContent("<feed xmlns=\"http://www.w3.org/2005/Atom\">" +
                     string.Concat(feed.Select(t => $"<entry><id>tag:github.com,2008:Repository/1/{t}</id></entry>")) + "</feed>");
+            else if (missingAssets != null && missingAssets.Any(suffix => url.EndsWith(suffix, StringComparison.Ordinal)))
+                resp.StatusCode = HttpStatusCode.NotFound;
             else if (withoutChecksum != null && url.Contains($"/{withoutChecksum}/") && url.EndsWith(".sha256"))
                 resp.StatusCode = HttpStatusCode.NotFound;
             else if (withoutExe != null && url.Contains($"/{withoutExe}/") && url.EndsWith(".exe"))

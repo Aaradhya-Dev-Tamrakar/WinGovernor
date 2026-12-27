@@ -71,7 +71,11 @@ namespace WinGovernor.Services
                 tags.AddRange(feed.Descendants(atom + "entry").Select(e => e.Element(atom + "id")?.Value.Split('/')[^1]));
             }
 
-            foreach (var (tag, version) in tags.Select(t => (t, Version: ParseTag(t))).Where(r => r.Version > current).OrderByDescending(r => r.Version))
+            foreach (var (tag, version) in tags
+                .Select(t => (t, Version: ParseTag(t)))
+                .Where(r => r.Version > current)
+                .OrderByDescending(r => r.Version)
+                .DistinctBy(r => r.Version))
             {
                 string download = $"{RepoUrl}/releases/download/{tag}";
                 string exeUrl = $"{download}/{assets.ExeAsset}";
@@ -229,6 +233,9 @@ namespace WinGovernor.Services
             }
         }
 
+        internal static bool IsValidSha256Hex(string value) =>
+            value.Length == 64 && value.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+
         internal static string BuildRelaunchArguments(bool silent) =>
             silent ? "--replace --autostart" : "--replace";
 
@@ -247,6 +254,8 @@ namespace WinGovernor.Services
                 throw new InvalidOperationException("Updates only apply to the single-file release exe, not a dev build.");
 
             string expected = (await Http.GetStringAsync(update.ShaUrl)).Trim().Split((char[]?)null, 2)[0].ToLowerInvariant();
+            if (!IsValidSha256Hex(expected))
+                throw new InvalidDataException("Downloaded checksum file did not contain a valid SHA-256 digest.");
 
             try
             {
