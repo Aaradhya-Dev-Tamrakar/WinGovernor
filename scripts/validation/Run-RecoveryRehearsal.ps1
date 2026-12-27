@@ -9,7 +9,7 @@ Mutating modes (SnapshotRehearsal, InterruptedOps) require -AllowSystemMutation 
 unless -ForcePhysicalHost is explicitly passed.
 
 .PARAMETER Mode
-SnapshotRehearsal, InterruptedOps, or Endurance.
+SnapshotRehearsal, InterruptedOps, Endurance, or QuietUninstall.
 
 .PARAMETER OutputDir
 Directory where snapshot JSON artifacts are written (use a host-shared folder for VM snapshot rehearsals).
@@ -32,8 +32,26 @@ Total endurance monitoring duration in minutes (default: 15).
 .PARAMETER SampleIntervalSeconds
 Interval between endurance checkpoints in seconds (default: 60).
 
+.PARAMETER TargetExe
+Optional path to WinGovernor.exe (or a synthetic stub executable/.cmd when -IsolatedFixture is set) for QuietUninstall mode.
+
+.PARAMETER UninstallTimeoutSeconds
+Maximum seconds to wait for --uninstall --quiet to exit without blocking on a modal dialog (default: 30).
+
+.PARAMETER OriginalsRegistryPath
+Registry path for Originals records during QuietUninstall rehearsal (default: HKLM:\SOFTWARE\WinGovernor\Originals).
+
+.PARAMETER RetiredOriginalsKeyName
+Synthetic unknown/retired Originals value name seeded before QuietUninstall to verify preservation.
+
+.PARAMETER ExpectedExitCodes
+Accepted process exit codes for QuietUninstall mode (default: @(0); use @(2) for portable/non-managed checks).
+
+.PARAMETER IsolatedFixture
+Runs QuietUninstall against caller-supplied isolated TargetExe and HKCU:\Software\WinGovernor_Test_*\Originals without requiring elevation or mutating machine state.
+
 .PARAMETER AllowSystemMutation
-Required safety flag for SnapshotRehearsal and InterruptedOps.
+Required safety flag for SnapshotRehearsal, InterruptedOps, and non-isolated QuietUninstall.
 
 .PARAMETER ForcePhysicalHost
 Required explicit override to run mutating modes on a non-VM physical machine.
@@ -41,7 +59,7 @@ Required explicit override to run mutating modes on a non-VM physical machine.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("SnapshotRehearsal", "InterruptedOps", "Endurance")]
+    [ValidateSet("SnapshotRehearsal", "InterruptedOps", "Endurance", "QuietUninstall")]
     [string]$Mode,
 
     [string]$OutputDir = "",
@@ -58,6 +76,16 @@ param(
 
     [ValidateRange(1, 3600)]
     [int]$SampleIntervalSeconds = 60,
+
+    [string]$TargetExe = "",
+
+    [ValidateRange(1, 300)]
+    [int]$UninstallTimeoutSeconds = 30,
+
+    [string]$OriginalsRegistryPath = "HKLM:\SOFTWARE\WinGovernor\Originals",
+    [string]$RetiredOriginalsKeyName = "RetiredLegacyTweak_Rehearsal",
+    [int[]]$ExpectedExitCodes = @(0),
+    [switch]$IsolatedFixture,
 
     [switch]$AllowSystemMutation,
     [switch]$ForcePhysicalHost
@@ -223,5 +251,162 @@ if ($Mode -eq "Endurance") {
 
     Write-Host "Run endurance verification with:"
     Write-Host "  python scripts\validation\recovery_kit.py endurance-check --checkpoints `"$OutputDir`""
+    exit 0
+}
+
+if ($Mode -eq "QuietUninstall") {
+    $programFiles = [Environment]::GetFolderPath("ProgramFiles")
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+    $beforeFile = Join-Path $OutputDir "01-before.json"
+    $afterFile = Join-Path $OutputDir "02-after-quiet-uninstall.json"
+    $resultFile = Join-Path $OutputDir "quiet-uninstall-result.json"
+
+    if ($IsolatedFixture) {
+        if ([string]::IsNullOrWhiteSpace($TargetExe) -or -not (Test-Path -LiteralPath $TargetExe)) {
+            throw "QuietUninstall -IsolatedFixture requires an existing -TargetExe path."
+        }
+        $resolvedTarget = [System.IO.Path]::GetFullPath($TargetExe)
+        foreach ($protectedRoot in @($programFiles, $programFilesX86)) {
+            if (-not [string]::IsNullOrWhiteSpace($protectedRoot) -and
+                $resolvedTarget.StartsWith($protectedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refusing to run -IsolatedFixture against a protected Program Files target."
+            }
+        }
+        if ($OriginalsRegistryPath -notmatch '^HKCU:\\Software\\WinGovernor_Test_[A-Za-z0-9_-]+\\Originals$') {
+            throw "QuietUninstall -IsolatedFixture requires -OriginalsRegistryPath under HKCU:\Software\WinGovernor_Test_<id>\Originals."
+        }
+    }
+    else {
+        $before = Invoke-SnapshotCapture -Label "before-quiet-uninstall" -FileName "01-before.json"
+        Assert-MutationGuardrails -InitialSnapshot $before
+        if ([string]::IsNullOrWhiteSpace($TargetExe)) {
+            $TargetExe = Join-Path (Join-Path $programFiles "WinGovernor") "WinGovernor.exe"
+        }
+        if (-not (Test-Path -LiteralPath $TargetExe)) {
+            throw "Target executable not found for QuietUninstall rehearsal: $TargetExe"
+        }
+    }
+
+    $sentinelValue = '{"retired":true,"source":"quiet-uninstall-rehearsal"}'
+    if (-not (Test-Path -LiteralPath $OriginalsRegistryPath)) {
+        New-Item -Path $OriginalsRegistryPath -Force | Out-Null
+    }
+    New-ItemProperty -Path $OriginalsRegistryPath -Name $RetiredOriginalsKeyName -Value $sentinelValue -PropertyType String -Force | Out-Null
+
+    if (-not $IsolatedFixture) {
+        $null = Invoke-SnapshotCapture -Label "retired-originals-seeded" -FileName "01b-retired-seeded.json"
+    }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $ext = [System.IO.Path]::GetExtension($TargetExe)
+    if ($IsolatedFixture -and ($ext -ieq ".cmd" -or $ext -ieq ".bat")) {
+        $psi.FileName = Join-Path ([Environment]::SystemDirectory) "cmd.exe"
+        $psi.Arguments = "/d /c `"`"$TargetExe`" --uninstall --quiet`""
+    }
+    else {
+        $psi.FileName = $TargetExe
+        $psi.Arguments = "--uninstall --quiet"
+    }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $modalDetected = $false
+    while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt ($UninstallTimeoutSeconds * 1000)) {
+        try {
+            $proc.Refresh()
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+                $modalDetected = $true
+            }
+        }
+        catch { }
+        Start-Sleep -Milliseconds 100
+    }
+    $sw.Stop()
+
+    $exited = [bool]$proc.HasExited
+    $timedOut = -not $exited
+    $exitCode = $null
+    if ($exited) {
+        $exitCode = [int]$proc.ExitCode
+    }
+    else {
+        $modalDetected = $true
+        try {
+            & (Join-Path ([Environment]::SystemDirectory) "taskkill.exe") /PID $proc.Id /T /F 2>$null | Out-Null
+        }
+        catch { }
+        try {
+            if (-not $proc.HasExited) {
+                $proc.Kill()
+            }
+            $null = $proc.WaitForExit(2000)
+        }
+        catch { }
+    }
+    $proc.Dispose()
+
+    $retiredPreserved = $false
+    if (Test-Path -LiteralPath $OriginalsRegistryPath) {
+        try {
+            $item = Get-ItemProperty -LiteralPath $OriginalsRegistryPath -Name $RetiredOriginalsKeyName -ErrorAction Stop
+            $actualVal = $item.$RetiredOriginalsKeyName
+            $retiredPreserved = ([string]$actualVal -ceq $sentinelValue)
+        }
+        catch {
+            $retiredPreserved = $false
+        }
+    }
+
+    $failures = @()
+    if ($timedOut) {
+        $failures += "Process did not exit within ${UninstallTimeoutSeconds}s (possible modal dialog or hang)."
+    }
+    if ($modalDetected -and -not $timedOut) {
+        $failures += "Visible window or modal dialog handle detected during --uninstall --quiet."
+    }
+    if ($exited -and ($ExpectedExitCodes -notcontains $exitCode)) {
+        $failures += "Unexpected exit code $exitCode (expected: $($ExpectedExitCodes -join ', '))."
+    }
+    if (-not $retiredPreserved) {
+        $failures += "Retired Originals key '$RetiredOriginalsKeyName' was removed or modified."
+    }
+
+    $result = [ordered]@{
+        mode                      = "QuietUninstall"
+        isolatedFixture           = [bool]$IsolatedFixture
+        arguments                 = "--uninstall --quiet"
+        exited                    = $exited
+        timedOut                  = $timedOut
+        exitCode                  = $exitCode
+        expectedExitCodes         = @($ExpectedExitCodes)
+        modalDialogDetected       = $modalDetected
+        retiredOriginalsKey       = $RetiredOriginalsKeyName
+        retiredOriginalsPreserved = $retiredPreserved
+        status                    = if (@($failures).Count -eq 0) { "pass" } else { "fail" }
+        failures                  = @($failures)
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $resultJson = ($result | ConvertTo-Json -Depth 6) + [Environment]::NewLine
+    [System.IO.File]::WriteAllText($resultFile, $resultJson, $utf8NoBom)
+
+    if (-not $IsolatedFixture) {
+        $null = Invoke-SnapshotCapture -Label "after-quiet-uninstall" -FileName "02-after-quiet-uninstall.json"
+        Write-Host ""
+        Write-Host "=== Quiet Uninstall Rehearsal Complete ===" -ForegroundColor Cyan
+        Write-Host "Result JSON : $resultFile"
+        Write-Host "Verify quiet-uninstall diff (preserving retired Originals and HKCU preferences) with:"
+        Write-Host "  python scripts\validation\recovery_kit.py diff --scenario none --before `"$beforeFile`" --after `"$afterFile`" --allow-path install.exeExists --allow-path install.fileVersion --allow-path install.sha256 --allow-path install.aclProtected --allow-path install.uninstallEntry --allow-path install.shortcuts --allow-path install.scheduledTasks.WinGovernor_Autostart"
+    }
+
+    if ($result.status -ne "pass") {
+        foreach ($msg in $failures) {
+            Write-Host "[FAIL] $msg" -ForegroundColor Red
+        }
+        exit 1
+    }
+    Write-Host "[PASS] QuietUninstall rehearsal passed (exitCode=$exitCode, retiredOriginalsPreserved=$retiredPreserved)." -ForegroundColor Green
     exit 0
 }
