@@ -110,6 +110,49 @@ public sealed class UpdateDownloadTests : IDisposable
         }
     }
 
+    [Fact]
+    public void ComputeRetryDelay_scales_exponentially_with_jitter_and_caps_at_max()
+    {
+        var min1 = UpdateService.ComputeRetryDelay(1, 0.0);
+        var mid1 = UpdateService.ComputeRetryDelay(1, 0.5);
+        var max1 = UpdateService.ComputeRetryDelay(1, 1.0);
+        Assert.Equal(TimeSpan.FromMilliseconds(187.5), min1);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), mid1);
+        Assert.Equal(TimeSpan.FromMilliseconds(312.5), max1);
+
+        var mid2 = UpdateService.ComputeRetryDelay(2, 0.5);
+        var mid3 = UpdateService.ComputeRetryDelay(3, 0.5);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), mid2);
+        Assert.Equal(TimeSpan.FromMilliseconds(1000), mid3);
+
+        // Large attempt numbers must never exceed RetryMaxDelay.
+        Assert.Equal(UpdateService.RetryMaxDelay, UpdateService.ComputeRetryDelay(10, 1.0));
+        Assert.True(UpdateService.ComputeRetryDelay(10, 0.0) <= UpdateService.RetryMaxDelay);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_invokes_retry_backoff_on_transient_part_failures()
+    {
+        var server = new Server(_data) { BreakFirst = 3 };
+        var observedAttempts = new System.Collections.Concurrent.ConcurrentBag<int>();
+
+        await UpdateService.DownloadAsync(
+            new HttpClient(server),
+            "https://example.test/app.exe",
+            _path,
+            null,
+            TimeSpan.FromSeconds(30),
+            attempt =>
+            {
+                observedAttempts.Add(attempt);
+                return TimeSpan.FromMilliseconds(1);
+            });
+
+        Assert.Equal(_data, File.ReadAllBytes(_path));
+        Assert.Equal(3, observedAttempts.Count);
+        Assert.All(observedAttempts, a => Assert.InRange(a, 1, 4));
+    }
+
     private sealed class Server(byte[] data) : HttpMessageHandler
     {
         public bool Ranges = true, Stall;

@@ -16,7 +16,6 @@ Write-Host "==========================================================" -Foregro
 
 # 1. KEEP / ENSURE AUTOMATIC
 $autoServices = @(
-    "chromoting",                          # Chrome Remote Desktop (User explicitly requested Auto)
     "ASMSvc",                              # Acer System Monitor (ws://127.0.0.1:46760 required by Acer Sense)
     "AcerServiceSvc",                      # Acer Service Wrapper (https://localhost:15152 required by Acer Sense)
     "ipfsvc"                               # Intel Innovation Platform Framework thermal service (paired with ipfumdf)
@@ -49,9 +48,7 @@ $manualServices = @(
     "PresentMonSharedService",             # PresentMon frame capture
     "edgeupdate",                          # Edge background updater
     "IntelGraphicsSoftwareService",        # Intel Graphics Software UI broker (settings persist in driver)
-    "TieringEngineService",                # Storage Tiers Management (unnecessary on pure NVMe)
-    "mosquitto",                           # Local MQTT broker (was bound to 0.0.0.0:1883)
-    "EEsof EDA License Server"             # Leftover Keysight license server if present
+    "TieringEngineService"                 # Storage Tiers Management (unnecessary on pure NVMe)
 )
 
 function Update-ServiceConfig {
@@ -109,7 +106,7 @@ $processesToKill = @(
     "KillerTray", "KillerNetworkService", "esrv", "esrv_svc", "SurSvc",
     "IntelSoftwareAssetManagerService", "IntelNetworkHelperService",
     "AICO Parallax Wallpaper", "AICO AC2S", "ADESv2Svc", "AcerDIAgent",
-    "GooglePlayGamesServices", "GooglePlayGamesServicesOverlay", "mosquitto"
+    "GooglePlayGamesServices", "GooglePlayGamesServicesOverlay"
 )
 foreach ($p in $processesToKill) {
     $running = Get-Process -Name $p -ErrorAction SilentlyContinue
@@ -148,22 +145,47 @@ Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object {
 }
 
 try {
+    # Snapshot original AC minimum processor state before modifying, using WinGovernor's Originals schema (first recording wins).
+    $originalsKey = "HKLM:\SOFTWARE\WinGovernor\Originals"
+    $tweakId = "MeteorLakeAcIdleEfficiency"
+    $activeOut = (& powercfg.exe /getactivescheme 2>$null) -join "`n"
+    $queryOut = (& powercfg.exe /query SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 2>$null) -join "`n"
+    $activeMatch = [regex]::Match($activeOut, 'GUID:\s*([0-9a-fA-F\-]{36})')
+    $queryMatch = [regex]::Match($queryOut, 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)')
+    if ($activeMatch.Success -and $queryMatch.Success) {
+        $schemeGuid = $activeMatch.Groups[1].Value.ToLowerInvariant()
+        $originalAcMin = [Convert]::ToInt32($queryMatch.Groups[1].Value, 16)
+
+        if (-not (Test-Path $originalsKey)) {
+            New-Item -Path $originalsKey -Force | Out-Null
+        }
+        $existingSnapshot = (Get-ItemProperty -Path $originalsKey -Name $tweakId -ErrorAction SilentlyContinue).$tweakId
+        if ([string]::IsNullOrWhiteSpace($existingSnapshot)) {
+            $snapshotJson = ConvertTo-Json -Depth 4 -Compress -InputObject @(
+                [ordered]@{
+                    Location = [ordered]@{
+                        Hive = "POWER"
+                        Path = $schemeGuid
+                        Name = "AcMinProcessorState"
+                    }
+                    Kind = "DWord"
+                    Data = $originalAcMin.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+                }
+            )
+            Set-ItemProperty -Path $originalsKey -Name $tweakId -Value $snapshotJson -Type String
+            Write-Host "[OK] Snapshotted original AC minimum processor state ($originalAcMin% on $schemeGuid)" -ForegroundColor Green
+        }
+    }
+
     & powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 5 | Out-Null
     & powercfg.exe /setactive SCHEME_CURRENT | Out-Null
-    Write-Host "[OK] Balanced AC minimum processor state set to 5% (from 80%)" -ForegroundColor Green
+    Write-Host "[OK] Balanced AC minimum processor state set to 5%" -ForegroundColor Green
 }
 catch {
     Write-Host "[WARN] PowerCfg AC idle tuning failed: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
-Write-Host "`n[6/6] Pruning stale ClaudeCooldown_* tasks & disabling telemetry tasks..." -ForegroundColor White
-Get-ScheduledTask -TaskName "ClaudeCooldown_*" -ErrorAction SilentlyContinue | ForEach-Object {
-    try {
-        Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false -ErrorAction Stop
-        Write-Host ("     Pruned stale task: {0}" -f $_.TaskName) -ForegroundColor Yellow
-    }
-    catch {}
-}
+Write-Host "`n[6/6] Disabling telemetry scheduled tasks..." -ForegroundColor White
 
 $telemetryTaskPatterns = @(
     @{ Path = "\Microsoft\Office\"; Name = "OfficeTelemetryAgentFallBack2016" },

@@ -15,6 +15,8 @@ namespace WinGovernor.Services
     public class HungProcessWatchdogService : IDisposable
     {
         private const int MaxCachedRecords = 1000;
+        internal const long DefaultMaxLogBytes = 2 * 1024 * 1024;
+        internal const int MaxRetainedLinesOnRotate = MaxCachedRecords;
         private readonly ConcurrentDictionary<int, HungProcessRecord> _activeHangs = new();
         private readonly List<HungProcessRecord> _cachedRecords = new();
         private readonly Timer _watchTimer;
@@ -121,13 +123,12 @@ namespace WinGovernor.Services
                 if (!File.Exists(HangLogLocation.FilePath)) return;
                 try
                 {
-                    var lines = File.ReadAllLines(HangLogLocation.FilePath);
-                    var startingIndex = Math.Max(0, lines.Length - MaxCachedRecords);
+                    RotateLogIfNeeded(HangLogLocation.FilePath);
+                    var lines = ReadTailLines(HangLogLocation.FilePath, MaxCachedRecords * 2);
                     // Each episode is appended at detection and again at its end: keep the last line per episode.
                     var episodes = new Dictionary<(int, DateTime), int>();
-                    for (int i = startingIndex; i < lines.Length; i++)
+                    foreach (var line in lines)
                     {
-                        var line = lines[i];
                         if (string.IsNullOrWhiteSpace(line)) continue;
                         try
                         {
@@ -143,11 +144,109 @@ namespace WinGovernor.Services
                         }
                         catch { }
                     }
+                    if (_cachedRecords.Count > MaxCachedRecords)
+                        _cachedRecords.RemoveRange(0, _cachedRecords.Count - MaxCachedRecords);
                     // Episodes still open from a previous run can't be acted on: their PID may now be another process.
                     foreach (var r in _cachedRecords)
                         if (!r.Recovered && !r.KilledByUser) r.Exited = true;
                 }
                 catch { }
+            }
+        }
+
+        /// <summary>
+        /// Reads at most <paramref name="maxLines"/> trailing non-empty lines from a potentially large UTF-8 log file
+        /// without loading the entire file into memory.
+        /// </summary>
+        internal static List<string> ReadTailLines(string logPath, int maxLines)
+        {
+            var result = new List<string>();
+            if (maxLines <= 0 || !File.Exists(logPath)) return result;
+
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (stream.Length == 0) return result;
+
+            const int chunkSize = 64 * 1024;
+            var chunks = new List<byte[]>();
+            long position = stream.Length;
+            int newlineCount = 0;
+
+            // Count one extra newline to account for a trailing newline at EOF.
+            int targetNewlines = maxLines + 1;
+            while (position > 0 && newlineCount <= targetNewlines)
+            {
+                int toRead = (int)Math.Min(chunkSize, position);
+                position -= toRead;
+                stream.Position = position;
+
+                var buffer = new byte[toRead];
+                int read = 0;
+                while (read < toRead)
+                {
+                    int n = stream.Read(buffer, read, toRead - read);
+                    if (n == 0) break;
+                    read += n;
+                }
+                if (read < toRead) Array.Resize(ref buffer, read);
+
+                for (int i = 0; i < buffer.Length; i++)
+                {
+                    if (buffer[i] == (byte)'\n') newlineCount++;
+                }
+                chunks.Add(buffer);
+            }
+
+            chunks.Reverse();
+            int totalBytes = chunks.Sum(c => c.Length);
+            var combined = new byte[totalBytes];
+            int offset = 0;
+            foreach (var chunk in chunks)
+            {
+                Buffer.BlockCopy(chunk, 0, combined, offset, chunk.Length);
+                offset += chunk.Length;
+            }
+
+            // If we started mid-file, discard the leading partial line before the first newline.
+            int startIndex = 0;
+            if (position > 0)
+            {
+                int firstNewline = Array.IndexOf(combined, (byte)'\n');
+                if (firstNewline >= 0) startIndex = firstNewline + 1;
+            }
+
+            string text = System.Text.Encoding.UTF8.GetString(combined, startIndex, combined.Length - startIndex);
+            var lines = text.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+            int skip = Math.Max(0, lines.Length - maxLines);
+            for (int i = skip; i < lines.Length; i++)
+            {
+                result.Add(lines[i]);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Caps the JSONL log file size by retaining only the newest <paramref name="maxLinesToKeep"/> lines
+        /// when the file exceeds <paramref name="maxBytes"/>.
+        /// </summary>
+        internal static bool RotateLogIfNeeded(string logPath, long maxBytes = DefaultMaxLogBytes, int maxLinesToKeep = MaxRetainedLinesOnRotate)
+        {
+            if (maxBytes <= 0 || maxLinesToKeep <= 0 || !File.Exists(logPath)) return false;
+
+            var info = new FileInfo(logPath);
+            if (info.Length <= maxBytes) return false;
+
+            var tail = ReadTailLines(logPath, maxLinesToKeep);
+            string tempPath = $"{logPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllLines(tempPath, tail, System.Text.Encoding.UTF8);
+                File.Move(tempPath, logPath, overwrite: true);
+                return true;
+            }
+            catch
+            {
+                try { File.Delete(tempPath); } catch { }
+                return false;
             }
         }
 
@@ -504,6 +603,7 @@ namespace WinGovernor.Services
                         _cachedRecords.RemoveAt(0);
                     }
                     File.AppendAllText(HangLogLocation.FilePath, json + Environment.NewLine);
+                    RotateLogIfNeeded(HangLogLocation.FilePath);
                 }
             }
             catch

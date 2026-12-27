@@ -38,6 +38,8 @@ namespace WinGovernor.Views
         private readonly DispatcherTimer _refreshTimer;
         private string _activeTab = "Offenders";
         private bool _isInitializing = true;
+        private bool _isRefreshing;
+        private bool _refreshPending;
 
         public event Action<string>? OnStatusNotification;
 
@@ -109,6 +111,13 @@ namespace WinGovernor.Views
 
         public async void RefreshData()
         {
+            if (_isRefreshing)
+            {
+                _refreshPending = true;
+                return;
+            }
+            _isRefreshing = true;
+
             bool wasInitializing = _isInitializing;
             _isInitializing = true;
             try
@@ -193,6 +202,15 @@ namespace WinGovernor.Views
             catch
             {
                 // Silently handle refresh errors
+            }
+            finally
+            {
+                _isRefreshing = false;
+                if (_refreshPending)
+                {
+                    _refreshPending = false;
+                    if (_refreshTimer.IsEnabled) RefreshData();
+                }
             }
         }
 

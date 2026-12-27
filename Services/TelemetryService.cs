@@ -35,6 +35,8 @@ namespace WinGovernor.Services
         private readonly string _queuePath, _usagePath;
         private readonly string _endpoint;
         private readonly object _lock = new();
+        private long _headSeq;
+        private long _queueGeneration;
         private Timer? _timer;
 
         public TelemetryService(RegistryKey root, string settingsPath, string folder, string endpoint)
@@ -77,6 +79,8 @@ namespace WinGovernor.Services
                     key?.DeleteValue("TelemetryDeviceVersion", throwOnMissingValue: false);
                     TryDelete(_queuePath);
                     TryDelete(_usagePath);
+                    _headSeq = 0;
+                    _queueGeneration++;
                     return;
                 }
                 if (InstallId == null) SetString("TelemetryInstallId", Guid.NewGuid().ToString("N"));
@@ -130,7 +134,12 @@ namespace WinGovernor.Services
                 {
                     var lines = File.Exists(_queuePath) ? File.ReadAllLines(_queuePath).ToList() : new List<string>();
                     lines.Add(JsonSerializer.Serialize(evt));
-                    if (lines.Count > MaxQueued) lines = lines.Skip(lines.Count - MaxQueued).ToList();
+                    if (lines.Count > MaxQueued)
+                    {
+                        int overflow = lines.Count - MaxQueued;
+                        lines = lines.Skip(overflow).ToList();
+                        _headSeq += overflow;
+                    }
                     File.WriteAllLines(_queuePath, lines);
                 }
                 catch (Exception ex) { Debug.WriteLine($"[Telemetry] queue write failed: {ex.Message}"); }
@@ -179,9 +188,13 @@ namespace WinGovernor.Services
             SendDeviceProfileIfNew();
 
             string[] batch;
+            long startSeq;
+            long generation;
             lock (_lock)
             {
                 RollUsage(force: false);
+                startSeq = _headSeq;
+                generation = _queueGeneration;
                 batch = File.Exists(_queuePath) ? File.ReadAllLines(_queuePath).Take(BatchSize).ToArray() : [];
             }
             if (batch.Length == 0) return true;
@@ -209,8 +222,17 @@ namespace WinGovernor.Services
 
             lock (_lock)
             {
-                // Drop what was sent. Anything queued meanwhile is after it, and a clear (opt-out) leaves nothing to drop.
-                if (File.Exists(_queuePath)) File.WriteAllLines(_queuePath, File.ReadAllLines(_queuePath).Skip(batch.Length));
+                // Drop only the sent prefix that was not already evicted by MaxQueued capping or a consent reset.
+                if (_queueGeneration != generation || !File.Exists(_queuePath)) return true;
+                long alreadyEvicted = _headSeq - startSeq;
+                int remainingToDrop = (int)Math.Max(0, batch.Length - alreadyEvicted);
+                if (remainingToDrop > 0)
+                {
+                    var current = File.ReadAllLines(_queuePath);
+                    int actualDropped = Math.Min(remainingToDrop, current.Length);
+                    File.WriteAllLines(_queuePath, current.Skip(actualDropped));
+                    _headSeq += actualDropped;
+                }
             }
             return true;
         }

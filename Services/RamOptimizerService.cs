@@ -23,6 +23,7 @@ namespace WinGovernor.Services
             Full
         }
 
+        private readonly object _timerLock = new();
         private Timer? _watchdogTimer;
         private bool _disposed;
         private bool? _autoCleanEnabled;
@@ -109,10 +110,14 @@ namespace WinGovernor.Services
 
         private void WatchdogTick(object? state)
         {
-            if (_disposed || !AutoCleanEnabled) return;
+            lock (_timerLock)
+            {
+                if (_disposed || !AutoCleanEnabled) return;
 
-            // Pause timer to prevent reentrancy during long purges
-            _watchdogTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                // Pause timer to prevent reentrancy during long purges
+                try { _watchdogTimer?.Change(Timeout.Infinite, Timeout.Infinite); }
+                catch (ObjectDisposedException) { return; }
+            }
 
             try
             {
@@ -135,16 +140,29 @@ namespace WinGovernor.Services
             finally
             {
                 // Resume 15-second tick if not disposed
-                try
+                lock (_timerLock)
                 {
                     if (!_disposed)
                     {
-                        _watchdogTimer?.Change(15000, 15000);
+                        try { _watchdogTimer?.Change(15000, 15000); }
+                        catch { }
                     }
                 }
-                catch { }
             }
         }
+
+        internal bool IsWatchdogTimerActive
+        {
+            get
+            {
+                lock (_timerLock)
+                {
+                    return !_disposed && _watchdogTimer != null;
+                }
+            }
+        }
+
+        internal void TriggerWatchdogTickForTest() => WatchdogTick(null);
 
         public MemoryMetrics GetMemoryMetrics() => MemoryStatusReader.Read();
 
@@ -251,15 +269,18 @@ namespace WinGovernor.Services
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-
-            try
+            lock (_timerLock)
             {
-                _watchdogTimer?.Dispose();
+                if (_disposed) return;
+                _disposed = true;
+
+                try
+                {
+                    _watchdogTimer?.Dispose();
+                }
+                catch { }
+                _watchdogTimer = null;
             }
-            catch { }
-            _watchdogTimer = null;
         }
     }
 }
