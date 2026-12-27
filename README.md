@@ -26,12 +26,12 @@ Run the same command to migrate an older installation. It replaces your WinGover
 
 Or download the exe directly:
 
-- **64-bit Windows 10 (1607+) / Windows 11:** **[WinGovernor.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe)** (~73 MB self-contained single file; no .NET runtime install needed)
-- **32-bit Windows 10 (e.g., college-lab PCs):** **[WinGovernor-x86.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe)** (self-contained 32-bit build; live Windows 10 1607 / 22H2 x86 VM smoke verification is tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138))
+- **64-bit Windows 10 (1607+) / Windows 11:** **[WinGovernor.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe)** (~73 MB self-contained single file; no .NET runtime install needed) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe.sha256)
+- **32-bit Windows 10 (e.g., college-lab PCs):** **[WinGovernor-x86.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe)** (self-contained 32-bit build; live Windows 10 1607 / 22H2 x86 VM smoke verification is tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138)) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe.sha256)
 
 - Release notes: [v2.6.7](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.6.7)
 - **Requirements:** Windows 10 version 1607 (build 14393) or later, or Windows 11. Administrator approval is required for optimization, service control, and installation (standard-user diagnostics live separately in `WinGovernor.Diagnostics`).
-- See the [privacy policy](PRIVACY.md), the [code signing policy](#code-signing-policy) and [how to uninstall](#uninstall).
+- See [verifying your download & Windows SmartScreen](#verifying-your-download--windows-smartscreen), the [privacy policy](PRIVACY.md), the [code signing policy](#code-signing-policy) and [how to uninstall](#uninstall).
 
 **Self-installing releases (2.6.5 and later).** Double-click the downloaded `WinGovernor.exe`,
 accept the Windows elevation prompt, and choose **Install**. **Start with Windows**
@@ -42,9 +42,29 @@ From an already elevated terminal, run `WinGovernor.exe --install --quiet` for
 unattended setup. It preserves the existing startup preference and exits without
 opening WinGovernor. Exit code `0` means success and `1` means setup failed.
 
+### Verifying your download & Windows SmartScreen
+Releases are not Authenticode-signed yet (see [Code signing policy](#code-signing-policy)). Because of that, every Stable and nightly release publishes a matching `.sha256` checksum asset alongside the executable:
+
+- **PowerShell `install.ps1` and in-app updates** download the `.sha256` file over HTTPS and verify the binary automatically before installing or updating, with no browser SmartScreen prompt.
+- **Manual `.exe` downloads** from a web browser carry a Mark-of-the-Web flag and trigger Windows Defender SmartScreen. Verify the SHA-256 digest **before** bypassing SmartScreen:
+
+1. Download both the executable and its `.sha256` checksum file from [GitHub Releases](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.6.7) ([`WinGovernor.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe.sha256) for 64-bit, or [`WinGovernor-x86.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe.sha256) for 32-bit) into the same folder.
+2. Open PowerShell in that folder and compare the computed SHA-256 hash against the `.sha256` file:
+
+```powershell
+$exe = ".\WinGovernor.exe" # use .\WinGovernor-x86.exe on 32-bit Windows 10
+$actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA-256 mismatch! Delete $exe and re-download from GitHub Releases." }
+"SHA-256 verified: $actual"
+```
+
+3. **Expected prompts on launch:** Double-click the verified executable. Windows Defender SmartScreen will show **"Windows protected your PC"** with **Publisher: Unknown publisher**. Only after step 2 prints `SHA-256 verified`, click **More info** → **Run anyway**, approve the Windows User Account Control (UAC) administrator prompt, and choose **Install** (or **Run portable**). If step 2 reports a mismatch, **never** click *Run anyway*—delete the file immediately.
+
 ### Insider channel
 To try new features early, choose **Join Insider** under **Settings** (`Ctrl+,`) or **Feedback & Privacy** (`Ctrl+5`). You are then offered nightly builds as well as Stable releases, and you still choose when to install each one. Joining requires sharing health and usage data ([what that includes](PRIVACY.md)); sharing app names stays optional.
 
+- **In-app verification:** Clicking the title-bar update button verifies the nightly or Stable `.sha256` checksum automatically before replacing `%ProgramFiles%\WinGovernor\WinGovernor.exe`, so in-app updates do not show another SmartScreen dialog. If you download a nightly pre-release `.exe` manually from GitHub Releases, verify its matching `.sha256` asset with the steps above first.
 - **Leave:** choose **Return to Stable**, or turn sharing off. You keep your current build until the next Stable release replaces it.
 - **If a nightly will not start:** open PowerShell as administrator and run the install command above. It puts the latest Stable version back. Then choose **Return to Stable** in the app, or it will offer the nightly again.
 
@@ -313,8 +333,10 @@ WinGovernor/
 ├── optimize-services.ps1         # Headless service debloat
 ├── SYSTEM_OPTIMIZATION_LOG.md    # Audit and tuning log
 ├── docs/                         # Security trust boundaries, compatibility matrix & validation evidence
+├── packaging/winget/             # winget-pkgs v1.6.0 submission guide
 ├── tools/WinGovernor.Diagnostics/# Read-only diagnostics CLI and MCP server (Windows/Linux/macOS)
 ├── scripts/verify.py             # CI verification gate
+├── scripts/generate_winget_manifest.py # Deterministic winget-pkgs manifest generator
 ├── scripts/release-plan.sh       # Picks the version the release workflow publishes
 ├── tests/                        # xUnit & Python tests (WinGovernor.Tests, WinGovernor.Diagnostics.Tests)
 ├── sync.bat / sync.ps1           # Build check, secret scan, commit and push
@@ -353,13 +375,13 @@ See the [contributor guide](CONTRIBUTING.md), [validation roadmap](ROADMAP.md), 
 
 Releases are not signed yet. On 2026-12-11, SignPath Foundation declined the application because the project does not yet have enough public adoption; WinGovernor will reapply once it does. Until then, every release ships a `WinGovernor.exe.sha256` checksum that `install.ps1` and the in-app updater verify before installing.
 
-To verify a manual download in PowerShell, compare:
+To verify a manual download in PowerShell, follow [Verifying your download & Windows SmartScreen](#verifying-your-download--windows-smartscreen) or compare:
 
 ```powershell
 (Get-FileHash .\WinGovernor.exe -Algorithm SHA256).Hash
 ```
 
-against the `WinGovernor.exe.sha256` asset on the release page.
+against the `WinGovernor.exe.sha256` (or `WinGovernor-x86.exe.sha256`) asset on the release page before clicking **More info** → **Run anyway** in Windows Defender SmartScreen.
 
 If WinGovernor is accepted later, Stable releases will be signed under this policy: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
