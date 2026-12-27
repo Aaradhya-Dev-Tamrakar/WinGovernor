@@ -7,6 +7,7 @@ namespace WinGovernor.Services
     internal static class AppPreferences
     {
         internal const string DefaultKeyPath = @"Software\WinGovernor";
+        internal const string PaletteValueName = "Palette";
         internal const string MinimizeToTrayValueName = "MinimizeToTray";
         internal const string AutoUpdateValueName = "AutoUpdate";
         internal const string StorageMaxWorkersValueName = "StorageMaxWorkers";
@@ -21,6 +22,12 @@ namespace WinGovernor.Services
         internal const int MinTimeoutSeconds = 30;
         internal const int MaxTimeoutSeconds = 600;
         internal const int DefaultTimeoutSeconds = 120;
+
+        public static AppPalette Palette
+        {
+            get => GetPalette(Registry.CurrentUser, DefaultKeyPath);
+            set => SetPalette(Registry.CurrentUser, DefaultKeyPath, value);
+        }
 
         public static bool MinimizeToTray
         {
@@ -81,6 +88,20 @@ namespace WinGovernor.Services
 
         public static StorageAdvisorSettings BuildAdvisorSettings() =>
             BuildAdvisorSettings(Registry.CurrentUser, DefaultKeyPath);
+
+        internal static AppPalette GetPalette(RegistryKey root, string subKeyPath)
+        {
+            string value = GetString(root, subKeyPath, PaletteValueName, nameof(AppPalette.Clay));
+            return Enum.TryParse<AppPalette>(value, ignoreCase: true, out AppPalette parsed)
+                ? parsed
+                : AppPalette.Clay;
+        }
+
+        internal static void SetPalette(RegistryKey root, string subKeyPath, AppPalette value) =>
+            _ = TrySetPalette(root, subKeyPath, value);
+
+        internal static bool TrySetPalette(RegistryKey root, string subKeyPath, AppPalette value) =>
+            TrySetString(root, subKeyPath, PaletteValueName, value.ToString());
 
         internal static bool GetMinimizeToTray(RegistryKey root, string subKeyPath) =>
             GetInt(root, subKeyPath, MinimizeToTrayValueName, 1) != 0;
@@ -239,15 +260,21 @@ namespace WinGovernor.Services
             }
         }
 
-        private static void SetString(RegistryKey root, string subKeyPath, string valueName, string value)
+        private static void SetString(RegistryKey root, string subKeyPath, string valueName, string value) =>
+            _ = TrySetString(root, subKeyPath, valueName, value);
+
+        internal static bool TrySetString(RegistryKey root, string subKeyPath, string valueName, string value)
         {
             try
             {
                 using RegistryKey? key = root.CreateSubKey(subKeyPath);
-                key?.SetValue(valueName, value, RegistryValueKind.String);
+                if (key == null) return false;
+                key.SetValue(valueName, value, RegistryValueKind.String);
+                return true;
             }
             catch
             {
+                return false;
             }
         }
     }
