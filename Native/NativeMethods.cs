@@ -196,18 +196,45 @@ namespace WinGovernor.Native
             int processInformationLength,
             out int returnLength);
 
+        internal const int ERROR_INSUFFICIENT_BUFFER = 122;
+        internal const int MaxProcessImagePathCapacity = 32768;
+
+        internal static string? QueryImagePathWithRetry(
+            Func<int, (bool Success, string? Value, int LastError)> query,
+            int initialCapacity = 1024,
+            int maxCapacity = MaxProcessImagePathCapacity)
+        {
+            int capacity = Math.Max(1, initialCapacity);
+            while (capacity <= maxCapacity)
+            {
+                var (success, value, lastError) = query(capacity);
+                if (success) return value;
+                if (lastError != ERROR_INSUFFICIENT_BUFFER || capacity >= maxCapacity) return null;
+                capacity = Math.Min(capacity * 2, maxCapacity);
+            }
+            return null;
+        }
+
+        internal static int SafePointerToProcessId(IntPtr rawPid)
+        {
+            long pid64 = rawPid.ToInt64();
+            return pid64 >= 0 && pid64 <= int.MaxValue ? (int)pid64 : -1;
+        }
+
         public static string? GetProcessFilePath(int pid)
         {
             IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
             if (hProc == IntPtr.Zero) return null;
             try
             {
-                var sb = new System.Text.StringBuilder(1024);
-                int size = sb.Capacity;
-                if (QueryFullProcessImageName(hProc, 0, sb, ref size))
+                return QueryImagePathWithRetry(capacity =>
                 {
-                    return sb.ToString();
-                }
+                    var sb = new System.Text.StringBuilder(capacity);
+                    int size = sb.Capacity;
+                    if (QueryFullProcessImageName(hProc, 0, sb, ref size))
+                        return (true, sb.ToString(), 0);
+                    return (false, null, Marshal.GetLastWin32Error());
+                });
             }
             catch { }
             finally
@@ -227,7 +254,7 @@ namespace WinGovernor.Native
                 int status = NtQueryInformationProcess(hProc, ProcessBasicInformation, ref pbi, Marshal.SizeOf(typeof(PROCESS_BASIC_INFORMATION)), out _);
                 if (status == 0)
                 {
-                    return pbi.InheritedFromUniqueProcessId.ToInt32();
+                    return SafePointerToProcessId(pbi.InheritedFromUniqueProcessId);
                 }
             }
             catch { }

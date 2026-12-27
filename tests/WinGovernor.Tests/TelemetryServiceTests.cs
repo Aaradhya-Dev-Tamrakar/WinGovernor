@@ -243,4 +243,48 @@ public sealed class TelemetryServiceTests : IDisposable
     [InlineData("<script>alert(1)</script>.exe", "script.exe")]
     public void App_names_are_reduced_to_plain_file_names(string input, string expected) =>
         Assert.Equal(expected, TelemetryService.SanitizeName(input));
+
+    [Fact]
+    public async Task FlushAsync_preserves_unsent_events_when_queue_overflows_during_in_flight_post()
+    {
+        var t = Create();
+        t.SetConsent(true, false);
+        // SetConsent queues 1 device profile event; add 179 more so total is 180.
+        for (int i = 0; i < 179; i++) t.Track("evt", new() { ["n"] = i });
+        Assert.Equal(180, File.ReadAllLines(Queue).Length);
+
+        // FlushAsync snapshots batch of 100 (device + n=0..98).
+        // While POST is in flight, enqueue 50 more (n=179..228), overflowing MaxQueued (200) by 30.
+        bool ok = await t.FlushAsync(_ =>
+        {
+            for (int i = 179; i < 229; i++) t.Track("evt", new() { ["n"] = i });
+            return Task.FromResult("ok");
+        });
+
+        Assert.True(ok);
+        var remaining = File.ReadAllLines(Queue);
+        // Unsent events are n=99..228 => 130 events.
+        Assert.Equal(130, remaining.Length);
+        var nums = remaining.Select(l => JsonDocument.Parse(l).RootElement.GetProperty("n").GetInt32()).ToArray();
+        Assert.Equal(Enumerable.Range(99, 130).ToArray(), nums);
+    }
+
+    [Fact]
+    public async Task FlushAsync_preserves_events_from_re_opt_in_during_in_flight_post()
+    {
+        var t = Create();
+        t.SetConsent(true, false);
+        t.Track("old", new() { ["tag"] = "before" });
+
+        bool ok = await t.FlushAsync(_ =>
+        {
+            t.SetConsent(false, false);
+            t.SetConsent(true, false);
+            t.Track("fresh", new() { ["tag"] = "after" });
+            return Task.FromResult("ok");
+        });
+
+        Assert.True(ok);
+        Assert.Contains("\"tag\":\"after\"", t.PendingText());
+    }
 }

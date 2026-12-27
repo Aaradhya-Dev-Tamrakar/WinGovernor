@@ -53,6 +53,29 @@ public sealed class RamOptimizerTests
         Assert.Equal(Action.Full, Decide(total, total / 16, null));
     }
 
+    [Fact]
+    public async Task Watchdog_timer_lock_guards_concurrent_tick_and_dispose()
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            var svc = new RamOptimizerService
+            {
+                AutoCleanThresholdPercent = 100.0,
+                AutoCleanStandbyPercent = 100.0,
+                AutoCleanLowFreePercent = 0.0
+            };
+            Assert.True(svc.IsWatchdogTimerActive);
+
+            var tickTask = Task.Run(() => svc.TriggerWatchdogTickForTest());
+            var disposeTask = Task.Run(() => svc.Dispose());
+            await Task.WhenAll(tickTask, disposeTask);
+
+            Assert.False(svc.IsWatchdogTimerActive);
+            svc.TriggerWatchdogTickForTest(); // post-dispose tick must remain a safe no-op
+            Assert.False(svc.IsWatchdogTimerActive);
+        }
+    }
+
     private static Action Decide(ulong total, ulong available, ulong? standby) =>
         RamOptimizerService.GetAutoCleanAction(new MemoryMetrics
         {

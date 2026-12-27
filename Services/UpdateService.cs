@@ -316,13 +316,32 @@ namespace WinGovernor.Services
         }
 
         private const int Connections = 8, Attempts = 5;
+        internal static readonly TimeSpan RetryBaseDelay = TimeSpan.FromMilliseconds(250);
+        internal static readonly TimeSpan RetryMaxDelay = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// Computes exponential backoff with +/-25% jitter (jitterFactor in [0, 1]), capped at <see cref="RetryMaxDelay"/>.
+        /// </summary>
+        internal static TimeSpan ComputeRetryDelay(int attempt, double jitterFactor)
+        {
+            double clampedJitter = Math.Clamp(jitterFactor, 0.0, 1.0);
+            double exponent = Math.Max(0, attempt - 1);
+            double exponentialMs = RetryBaseDelay.TotalMilliseconds * Math.Pow(2, exponent);
+            double cappedMs = Math.Min(exponentialMs, RetryMaxDelay.TotalMilliseconds);
+            double jitteredMs = cappedMs * (0.75 + 0.5 * clampedJitter);
+            return TimeSpan.FromMilliseconds(Math.Min(jitteredMs, RetryMaxDelay.TotalMilliseconds));
+        }
 
         /// <summary>
         /// Downloads in parallel parts, because GitHub can limit each connection to a crawl. Uses one connection if the server has no range support.
         /// A part that stalls for <paramref name="idleLimit"/> or breaks resumes where it stopped. The caller checks the SHA-256 of the result.
         /// </summary>
-        public static async Task DownloadAsync(HttpClient http, string url, string path, IProgress<int>? progress, TimeSpan idleLimit)
+        public static Task DownloadAsync(HttpClient http, string url, string path, IProgress<int>? progress, TimeSpan idleLimit) =>
+            DownloadAsync(http, url, path, progress, idleLimit, retryDelay: null);
+
+        internal static async Task DownloadAsync(HttpClient http, string url, string path, IProgress<int>? progress, TimeSpan idleLimit, Func<int, TimeSpan>? retryDelay)
         {
+            var getRetryDelay = retryDelay ?? (attempt => ComputeRetryDelay(attempt, Random.Shared.NextDouble()));
             long? total;
             bool ranges;
             using (var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, url)))
@@ -362,7 +381,15 @@ namespace WinGovernor.Services
                 {
                     try { await FetchAsync(from, to, n => from += n, stop.Token); }
                     catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException
-                                               && attempt < Attempts && !stop.IsCancellationRequested) { }
+                                               && attempt < Attempts && !stop.IsCancellationRequested)
+                    {
+                        TimeSpan delay = getRetryDelay(attempt);
+                        if (delay > TimeSpan.Zero)
+                        {
+                            try { await Task.Delay(delay, stop.Token); }
+                            catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+                        }
+                    }
                     catch { stop.Cancel(); throw; }
                 }
             }));
