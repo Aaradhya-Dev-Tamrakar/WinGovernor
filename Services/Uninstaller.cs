@@ -102,7 +102,7 @@ namespace WinGovernor.Services
                 var failed = tweaks.GetTweaks().Where(t => tweaks.HasOriginals(t.Id))
                     .Select(t => (t.Title, tweaks.RevertTweak(t.Id).Error)).Where(r => r.Error != null)
                     .Select(r => $"{r.Title}: {r.Error}").ToList();
-                if (failed.Count > 0 && Show(
+                if (failed.Count > 0 && !quiet && Show(
                     $"These settings could not be put back:\n\n{string.Join("\n", failed)}\n\nTheir original values stay saved on this PC. Uninstall anyway?",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             }
@@ -116,7 +116,7 @@ namespace WinGovernor.Services
                 if (Directory.Exists(data)) Directory.Delete(data, recursive: true);
                 Registry.CurrentUser.DeleteSubKeyTree(AppKeyPath, throwOnMissingSubKey: false);
                 // This key also holds the saved originals and paused services. Keep it while either is still needed.
-                if (TurboBoostService.PausedServices.Names.Count == 0 && !tweaks.GetTweaks().Any(t => tweaks.HasOriginals(t.Id)))
+                if (CanDeleteMachineAppKey(Registry.LocalMachine, AppKeyPath, TurboBoostService.PausedServices.Names.Count))
                     Registry.LocalMachine.DeleteSubKeyTree(AppKeyPath, throwOnMissingSubKey: false);
             }
 
@@ -138,6 +138,13 @@ namespace WinGovernor.Services
             if (!quiet)
                 Show("WinGovernor will be removed when you close this message.", MessageBoxButton.OK, MessageBoxImage.Information);
             using var cleanup = Process.Start(CleanupCommand(ManagedInstall.ExecutablePath, $@"HKLM\{EntryPath}"));
+        }
+
+        internal static bool CanDeleteMachineAppKey(RegistryKey root, string appKeyPath, int pausedServiceCount)
+        {
+            if (pausedServiceCount > 0) return false;
+            using var originals = root.OpenSubKey($@"{appKeyPath}\Originals");
+            return originals == null || originals.ValueCount == 0;
         }
 
         internal static IEnumerable<string> ShortcutsToRemove(IEnumerable<string> folders, string exe)

@@ -140,4 +140,16 @@ public sealed class TweakSnapshotTests : IDisposable
         Assert.Contains(tweaks, t => t.Id == "GameDVR");
         Assert.All(tweaks, t => Assert.False(string.IsNullOrWhiteSpace(t.Title)));
     }
+
+    [Fact]
+    public void Corrupt_json_record_does_not_throw_or_delete_the_record()
+    {
+        using (var key = Registry.CurrentUser.CreateSubKey(_base + @"\Originals"))
+            key.SetValue("Corrupt", "{not valid json", RegistryValueKind.String);
+
+        Assert.False(_snapshot.HasRecord("Corrupt"));
+
+        using var after = Registry.CurrentUser.OpenSubKey(_base + @"\Originals")!;
+        Assert.Equal("{not valid json", after.GetValue("Corrupt"));
+    }
 }

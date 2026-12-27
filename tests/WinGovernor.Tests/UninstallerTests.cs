@@ -83,4 +83,27 @@ public sealed class UninstallerTests : IDisposable
         var found = Uninstaller.ShortcutsToRemove([_dir, Path.Combine(_dir, "missing")], Exe).ToList();
         Assert.Equal([matchLnk], found);
     }
+
+    [Fact]
+    public void CanDeleteMachineAppKey_keeps_key_when_retired_original_exists()
+    {
+        using (var originals = Registry.CurrentUser.CreateSubKey($@"{_keyPath}\Originals"))
+            originals.SetValue("RetiredTweakId", "[]", RegistryValueKind.String);
+
+        Assert.False(Uninstaller.CanDeleteMachineAppKey(Registry.CurrentUser, _keyPath, pausedServiceCount: 0));
+    }
+
+    [Fact]
+    public void CanDeleteMachineAppKey_keeps_key_when_paused_services_exist()
+    {
+        Assert.False(Uninstaller.CanDeleteMachineAppKey(Registry.CurrentUser, _keyPath, pausedServiceCount: 1));
+    }
+
+    [Fact]
+    public void CanDeleteMachineAppKey_allows_delete_when_originals_missing_or_empty()
+    {
+        Assert.True(Uninstaller.CanDeleteMachineAppKey(Registry.CurrentUser, _keyPath, pausedServiceCount: 0));
+        using (Registry.CurrentUser.CreateSubKey($@"{_keyPath}\Originals")) { }
+        Assert.True(Uninstaller.CanDeleteMachineAppKey(Registry.CurrentUser, _keyPath, pausedServiceCount: 0));
+    }
 }

@@ -54,6 +54,62 @@ public sealed class UpdateDownloadTests : IDisposable
     public async Task A_part_that_keeps_failing_ends_the_download() =>
         await Assert.ThrowsAnyAsync<Exception>(() => Download(new Server(_data) { BreakFirst = int.MaxValue, SendBeforeBreak = 0 })).WaitAsync(TimeSpan.FromSeconds(10));
 
+    [Fact]
+    public void SwapWithRollback_restores_backup_when_staged_move_fails()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"wg swap {Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string current = Path.Combine(dir, "WinGovernor.exe");
+            string staged = Path.Combine(dir, "WinGovernor.exe.new");
+            string backup = $"{current}.{Guid.NewGuid():N}.bak";
+            File.WriteAllText(current, "old");
+            File.WriteAllText(staged, "new");
+
+            var original = new IOException("simulated move failure");
+            var thrown = Assert.Throws<IOException>(() =>
+                UpdateService.SwapWithRollback(current, staged, backup, (_, _) => throw original));
+
+            Assert.Same(original, thrown);
+            Assert.Equal("old", File.ReadAllText(current));
+            Assert.False(File.Exists(backup));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SwapWithRollback_preserves_original_exception_when_rollback_fails()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"wg swap {Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string current = Path.Combine(dir, "WinGovernor.exe");
+            string staged = Path.Combine(dir, "WinGovernor.exe.new");
+            string backup = $"{current}.{Guid.NewGuid():N}.bak";
+            File.WriteAllText(current, "old");
+            File.WriteAllText(staged, "new");
+
+            var original = new InvalidOperationException("original swap failure");
+            var thrown = Assert.Throws<InvalidOperationException>(() =>
+                UpdateService.SwapWithRollback(current, staged, backup, (_, _) =>
+                {
+                    File.Delete(backup); // force rollback File.Move(backup, current) to throw FileNotFoundException
+                    throw original;
+                }));
+
+            Assert.Same(original, thrown);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private sealed class Server(byte[] data) : HttpMessageHandler
     {
         public bool Ranges = true, Stall;

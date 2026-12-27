@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -108,15 +109,21 @@ namespace WinGovernor.Services
 
         private static OriginalValue Capture(TweakLocation loc)
         {
-            object? value = Read(loc);
+            if (loc.Hive == PowerHive)
+            {
+                object? powerValue = NativeMethods.GetAcMinProcessorState(Guid.Parse(loc.Path));
+                return powerValue == null
+                    ? new OriginalValue(loc, null, null)
+                    : new OriginalValue(loc, nameof(RegistryValueKind.DWord), Convert.ToString(powerValue, CultureInfo.InvariantCulture));
+            }
+
+            using var key = Hive(loc).OpenSubKey(loc.Path);
+            if (key == null) return new OriginalValue(loc, null, null);
+
+            object? value = key.GetValue(loc.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             if (value == null) return new OriginalValue(loc, null, null);
 
-            var kind = RegistryValueKind.DWord;
-            if (loc.Hive != PowerHive)
-            {
-                using var key = Hive(loc).OpenSubKey(loc.Path)!;
-                kind = key.GetValueKind(loc.Name);
-            }
+            var kind = key.GetValueKind(loc.Name);
             if (kind is not (RegistryValueKind.DWord or RegistryValueKind.QWord or RegistryValueKind.String or RegistryValueKind.ExpandString))
                 throw new InvalidDataException($"{loc.Name} has an unexpected type ({kind}), so nothing was changed.");
             return new OriginalValue(loc, kind.ToString(), Convert.ToString(value, CultureInfo.InvariantCulture));
@@ -136,7 +143,16 @@ namespace WinGovernor.Services
         private List<OriginalValue> Load(string tweakId)
         {
             using var key = root.OpenSubKey(recordPath);
-            return key?.GetValue(tweakId) is string json ? JsonSerializer.Deserialize<List<OriginalValue>>(json) ?? new() : new();
+            if (key?.GetValue(tweakId) is not string json) return new();
+            try
+            {
+                return JsonSerializer.Deserialize<List<OriginalValue>>(json) ?? new();
+            }
+            catch (JsonException ex)
+            {
+                Debug.WriteLine($"[TweakSnapshot] Corrupt original record for {tweakId}: {ex.Message}");
+                return new();
+            }
         }
 
         private void Save(string tweakId, List<OriginalValue> originals)
