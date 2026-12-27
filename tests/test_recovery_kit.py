@@ -4,10 +4,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KIT = ROOT / "scripts" / "validation" / "recovery_kit.py"
+REHEARSAL_PS1 = ROOT / "scripts" / "validation" / "Run-RecoveryRehearsal.ps1"
 MATRIX_JSON = ROOT / "docs" / "testing" / "compatibility-matrix.json"
 MATRIX_MD = ROOT / "docs" / "testing" / "compatibility-matrix.md"
 
@@ -264,6 +266,111 @@ class RecoveryKitTests(unittest.TestCase):
                 str(write_json(root / "leftover.json", leftover)),
             )
             self.assertNotEqual(res_fail.returncode, 0)
+
+    def test_diff_quiet_uninstall_preserves_retired_originals_and_hkcu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before = make_snapshot("before-quiet-uninstall")
+            before["install"]["uninstallEntry"]["QuietUninstallString"] = (
+                "\"<PROGRAMFILES>\\WinGovernor\\WinGovernor.exe\" --uninstall --quiet"
+            )
+            before["registry"]["winGovernorHklm"]["originalsKeys"] = [
+                "RetiredLegacyTweak_v1",
+                "UnknownFutureTweak",
+            ]
+            before["registry"]["winGovernorHkcu"]["values"] = {"Theme": "Dark"}
+
+            after = copy.deepcopy(before)
+            after["label"] = "after-quiet-uninstall"
+            after["install"]["exeExists"] = False
+            after["install"]["fileVersion"] = None
+            after["install"]["sha256"] = None
+            after["install"]["aclProtected"] = None
+            after["install"]["uninstallEntry"] = None
+            after["install"]["shortcuts"] = []
+            after["install"]["scheduledTasks"]["WinGovernor_Autostart"] = {
+                "exists": False,
+                "enabled": False,
+                "execute": None,
+                "arguments": None,
+                "workingDirectory": None,
+            }
+
+            allow_install_args = [
+                "--allow-path",
+                "install.exeExists",
+                "--allow-path",
+                "install.fileVersion",
+                "--allow-path",
+                "install.sha256",
+                "--allow-path",
+                "install.aclProtected",
+                "--allow-path",
+                "install.uninstallEntry",
+                "--allow-path",
+                "install.shortcuts",
+                "--allow-path",
+                "install.scheduledTasks.WinGovernor_Autostart",
+            ]
+
+            before_path = write_json(root / "before.json", before)
+            after_path = write_json(root / "after.json", after)
+            res_ok = run_kit(
+                "diff",
+                "--scenario",
+                "none",
+                "--before",
+                str(before_path),
+                "--after",
+                str(after_path),
+                *allow_install_args,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+            # Wiping unknown/retired Originals keys must be caught as drift.
+            wiped_originals = copy.deepcopy(after)
+            wiped_originals["registry"]["winGovernorHklm"]["originalsKeys"] = []
+            res_wiped_orig = run_kit(
+                "diff",
+                "--scenario",
+                "none",
+                "--before",
+                str(before_path),
+                "--after",
+                str(write_json(root / "wiped_orig.json", wiped_originals)),
+                *allow_install_args,
+            )
+            self.assertNotEqual(res_wiped_orig.returncode, 0)
+            self.assertIn("registry.winGovernorHklm.originalsKeys", res_wiped_orig.stdout)
+
+            # Quiet uninstall defaults to keeping HKCU preferences; wiping them must fail.
+            wiped_hkcu = copy.deepcopy(after)
+            wiped_hkcu["registry"]["winGovernorHkcu"]["values"] = {}
+            res_wiped_hkcu = run_kit(
+                "diff",
+                "--scenario",
+                "none",
+                "--before",
+                str(before_path),
+                "--after",
+                str(write_json(root / "wiped_hkcu.json", wiped_hkcu)),
+                *allow_install_args,
+            )
+            self.assertNotEqual(res_wiped_hkcu.returncode, 0)
+            self.assertIn("registry.winGovernorHkcu.values.Theme", res_wiped_hkcu.stdout)
+
+            # Contrast: interactive uninstall-revert still rejects leftover Originals keys.
+            res_revert_rejects = run_kit(
+                "diff",
+                "--scenario",
+                "uninstall-revert",
+                "--before",
+                str(before_path),
+                "--after",
+                str(after_path),
+            )
+            self.assertNotEqual(res_revert_rejects.returncode, 0)
+            self.assertIn("left Originals records behind", res_revert_rejects.stdout)
 
     def test_endurance_check_passes_and_catches_leaks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -553,6 +660,125 @@ class RecoveryKitTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    @unittest.skipUnless(sys.platform == "win32", "QuietUninstall isolated PowerShell rehearsal runs on Windows")
+    def test_quiet_uninstall_rehearsal_isolated_fixture(self):
+        import winreg
+
+        def run_quiet_rehearsal(
+            stub_body: str,
+            *,
+            timeout_seconds: int = 10,
+            expected_exit_codes: list[int] | None = None,
+            override_reg_path: str | None = None,
+        ) -> tuple[subprocess.CompletedProcess[str], dict | None]:
+            test_key_name = f"WinGovernor_Test_{uuid.uuid4().hex[:12]}"
+            reg_subkey = rf"Software\{test_key_name}"
+            ps_reg_path = override_reg_path or rf"HKCU:\{reg_subkey}\Originals"
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out_dir = root / "out"
+                stub = root / "wingovernor_stub.cmd"
+                stub.write_text(
+                    stub_body.replace("__REG_KEY__", rf"HKCU\{reg_subkey}\Originals"),
+                    encoding="ascii",
+                )
+                cmd = [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(REHEARSAL_PS1),
+                    "-Mode",
+                    "QuietUninstall",
+                    "-IsolatedFixture",
+                    "-OutputDir",
+                    str(out_dir),
+                    "-TargetExe",
+                    str(stub),
+                    "-OriginalsRegistryPath",
+                    ps_reg_path,
+                    "-UninstallTimeoutSeconds",
+                    str(timeout_seconds),
+                ]
+                if expected_exit_codes is not None:
+                    cmd.extend(["-ExpectedExitCodes", ",".join(str(c) for c in expected_exit_codes)])
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    result_path = out_dir / "quiet-uninstall-result.json"
+                    payload = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else None
+                    return proc, payload
+                finally:
+                    try:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, rf"{reg_subkey}\Originals")
+                    except OSError:
+                        pass
+                    try:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, reg_subkey)
+                    except OSError:
+                        pass
+
+        # 1. Clean quiet uninstall: validates --uninstall --quiet args, exits 0, preserves retired Originals.
+        clean_stub = (
+            "@echo off\r\n"
+            "if not \"%1\"==\"--uninstall\" exit /b 91\r\n"
+            "if not \"%2\"==\"--quiet\" exit /b 92\r\n"
+            "exit /b 0\r\n"
+        )
+        res_clean, data_clean = run_quiet_rehearsal(clean_stub)
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+        self.assertIsNotNone(data_clean)
+        self.assertEqual(data_clean["status"], "pass")
+        self.assertFalse(data_clean["timedOut"])
+        self.assertFalse(data_clean["modalDialogDetected"])
+        self.assertEqual(data_clean["exitCode"], 0)
+        self.assertTrue(data_clean["retiredOriginalsPreserved"])
+
+        # 2. Portable / non-managed quiet exit (code 2) with zero modal dialogs.
+        portable_stub = "@echo off\r\nexit /b 2\r\n"
+        res_port, data_port = run_quiet_rehearsal(portable_stub, expected_exit_codes=[2])
+        self.assertEqual(res_port.returncode, 0, res_port.stdout + res_port.stderr)
+        self.assertIsNotNone(data_port)
+        self.assertEqual(data_port["status"], "pass")
+        self.assertEqual(data_port["exitCode"], 2)
+        self.assertFalse(data_port["modalDialogDetected"])
+        self.assertTrue(data_port["retiredOriginalsPreserved"])
+
+        # 3. Blocking / modal dialog simulation: process exceeds timeout and is terminated.
+        hang_stub = "@echo off\r\nping -n 10 127.0.0.1 >nul\r\nexit /b 0\r\n"
+        res_hang, data_hang = run_quiet_rehearsal(hang_stub, timeout_seconds=1)
+        self.assertNotEqual(res_hang.returncode, 0)
+        self.assertIsNotNone(data_hang)
+        self.assertEqual(data_hang["status"], "fail")
+        self.assertTrue(data_hang["timedOut"])
+        self.assertTrue(data_hang["modalDialogDetected"])
+
+        # 4. Regression: retired Originals registry value deleted during uninstall must fail.
+        wipe_stub = (
+            "@echo off\r\n"
+            "reg delete \"__REG_KEY__\" /v RetiredLegacyTweak_Rehearsal /f >nul 2>&1\r\n"
+            "exit /b 0\r\n"
+        )
+        res_wipe, data_wipe = run_quiet_rehearsal(wipe_stub)
+        self.assertNotEqual(res_wipe.returncode, 0)
+        self.assertIsNotNone(data_wipe)
+        self.assertEqual(data_wipe["status"], "fail")
+        self.assertFalse(data_wipe["retiredOriginalsPreserved"])
+
+        # 5. Safety guardrail: -IsolatedFixture must refuse HKLM registry paths.
+        res_guard, _ = run_quiet_rehearsal(
+            clean_stub,
+            override_reg_path=r"HKLM:\SOFTWARE\WinGovernor\Originals",
+        )
+        self.assertNotEqual(res_guard.returncode, 0)
+        self.assertIn("WinGovernor_Test_", res_guard.stdout + res_guard.stderr)
 
 
 if __name__ == "__main__":
