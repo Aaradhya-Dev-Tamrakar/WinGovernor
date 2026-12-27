@@ -31,6 +31,25 @@
 
                     <Border Height="1" Background="{DynamicResource BorderCard}" Margin="0,0,0,14"/>
 
+                    <!-- Color palette -->
+                    <DockPanel Margin="0,0,0,14">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <RadioButton x:Name="RadPaletteClay" Content="Clay" GroupName="ColorPalette"
+                                         Style="{StaticResource FilterChip}" Checked="RadPalette_Checked"
+                                         AutomationProperties.Name="Clay color palette"/>
+                            <RadioButton x:Name="RadPaletteBlue" Content="Blue" GroupName="ColorPalette"
+                                         Style="{StaticResource FilterChip}" Margin="0" Checked="RadPalette_Checked"
+                                         AutomationProperties.Name="Blue color palette"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,16,0">
+                            <TextBlock Text="Color palette" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <TextBlock x:Name="TxtPaletteState" Text="Clay palette active (warm charcoal and ivory)."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Height="1" Background="{DynamicResource BorderCard}" Margin="0,0,0,14"/>
+
                     <!-- Minimize to tray -->
                     <DockPanel Margin="0,0,0,14">
                         <controls:ToggleSwitch x:Name="ToggleMinimizeToTray" DockPanel.Dock="Right" VerticalAlignment="Center"

@@ -22,10 +22,28 @@ public sealed class AppPreferencesTests : IDisposable
     [Fact]
     public void Defaults_apply_when_registry_values_are_missing()
     {
+        Assert.Equal(AppPalette.Clay, AppPreferences.GetPalette(Registry.CurrentUser, _testKeyPath));
         Assert.True(AppPreferences.GetMinimizeToTray(Registry.CurrentUser, _testKeyPath));
         Assert.True(AppPreferences.GetAutoUpdate(Registry.CurrentUser, _testKeyPath));
         Assert.Equal(AppPreferences.DefaultStorageMaxWorkers, AppPreferences.GetStorageMaxWorkers(Registry.CurrentUser, _testKeyPath));
         Assert.Equal(AppPreferences.DefaultTimeoutSeconds, AppPreferences.GetStorageWorkerTimeoutSeconds(Registry.CurrentUser, _testKeyPath));
+    }
+
+    [Fact]
+    public void Palette_round_trips_and_falls_back_to_Clay_on_unknown_values()
+    {
+        Assert.True(AppPreferences.TrySetPalette(Registry.CurrentUser, _testKeyPath, AppPalette.Blue));
+        Assert.Equal(AppPalette.Blue, AppPreferences.GetPalette(Registry.CurrentUser, _testKeyPath));
+
+        AppPreferences.SetPalette(Registry.CurrentUser, _testKeyPath, AppPalette.Clay);
+        Assert.Equal(AppPalette.Clay, AppPreferences.GetPalette(Registry.CurrentUser, _testKeyPath));
+
+        using RegistryKey key = Registry.CurrentUser.CreateSubKey(_testKeyPath);
+        key.SetValue(AppPreferences.PaletteValueName, "blue", RegistryValueKind.String);
+        Assert.Equal(AppPalette.Blue, AppPreferences.GetPalette(Registry.CurrentUser, _testKeyPath));
+
+        key.SetValue(AppPreferences.PaletteValueName, "UnknownPalette", RegistryValueKind.String);
+        Assert.Equal(AppPalette.Clay, AppPreferences.GetPalette(Registry.CurrentUser, _testKeyPath));
     }
 
     [Theory]

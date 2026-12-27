@@ -40,14 +40,25 @@ namespace WinGovernor.Views
             {
                 ThemeService.ThemeChanged -= OnThemeChanged;
                 ThemeService.ThemeChanged += OnThemeChanged;
+                ThemeService.PaletteChanged -= OnPaletteChanged;
+                ThemeService.PaletteChanged += OnPaletteChanged;
                 Refresh();
             };
-            Unloaded += (_, _) => ThemeService.ThemeChanged -= OnThemeChanged;
+            Unloaded += (_, _) =>
+            {
+                ThemeService.ThemeChanged -= OnThemeChanged;
+                ThemeService.PaletteChanged -= OnPaletteChanged;
+            };
 
             Refresh();
         }
 
         private void OnThemeChanged(AppTheme _)
+        {
+            Dispatcher.Invoke(SyncThemeUi);
+        }
+
+        private void OnPaletteChanged(AppPalette _)
         {
             Dispatcher.Invoke(SyncThemeUi);
         }
@@ -63,6 +74,13 @@ namespace WinGovernor.Views
                 TxtThemeState.Text = isDark
                     ? "Dark appearance active (Ctrl+T to switch)."
                     : "Light appearance active (Ctrl+T to switch).";
+
+                bool isBlue = ThemeService.CurrentPalette == AppPalette.Blue;
+                RadPaletteClay.IsChecked = !isBlue;
+                RadPaletteBlue.IsChecked = isBlue;
+                TxtPaletteState.Text = isBlue
+                    ? "Blue palette active (cool Windows 11 slate)."
+                    : "Clay palette active (warm charcoal and ivory).";
             }
             finally
             {
@@ -76,11 +94,7 @@ namespace WinGovernor.Views
             try
             {
                 // General & Startup
-                bool isDark = ThemeService.Current == AppTheme.Dark;
-                ToggleDarkTheme.IsChecked = isDark;
-                TxtThemeState.Text = isDark
-                    ? "Dark appearance active (Ctrl+T to switch)."
-                    : "Light appearance active (Ctrl+T to switch).";
+                SyncThemeUi();
 
                 ToggleMinimizeToTray.IsChecked = AppPreferences.MinimizeToTray;
 
@@ -138,6 +152,8 @@ namespace WinGovernor.Views
                 TxtAutoKillTimeout.Text = $"{hungTimeout} s";
 
                 // Storage Scanner
+                SliderMaxWorkers.Minimum = StorageScanOptions.MinWorkers;
+                SliderMaxWorkers.Maximum = StorageScanOptions.MaxSupportedWorkers;
                 int workers = AppPreferences.StorageMaxWorkers;
                 SliderMaxWorkers.Value = workers;
                 TxtMaxWorkers.Text = FormatWorkers(workers);
@@ -183,6 +199,19 @@ namespace WinGovernor.Views
             {
                 ThemeService.Toggle();
                 OnStatusNotification?.Invoke(target == AppTheme.Dark ? "Dark theme enabled." : "Light theme enabled.");
+            }
+        }
+
+        private void RadPalette_Checked(object sender, RoutedEventArgs e)
+        {
+            if (_isRefreshing) return;
+            AppPalette target = sender == RadPaletteBlue ? AppPalette.Blue : AppPalette.Clay;
+            if (ThemeService.CurrentPalette != target)
+            {
+                ThemeService.SetPalette(target, persist: true);
+                OnStatusNotification?.Invoke(target == AppPalette.Blue
+                    ? "Blue color palette enabled."
+                    : "Clay color palette enabled.");
             }
         }
 
@@ -276,7 +305,10 @@ namespace WinGovernor.Views
         private void SliderMaxWorkers_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (TxtMaxWorkers == null) return;
-            int workers = Math.Clamp((int)Math.Round(e.NewValue), 1, 6);
+            int workers = Math.Clamp(
+                (int)Math.Round(e.NewValue),
+                StorageScanOptions.MinWorkers,
+                StorageScanOptions.MaxSupportedWorkers);
             TxtMaxWorkers.Text = FormatWorkers(workers);
             if (_isRefreshing) return;
             AppPreferences.StorageMaxWorkers = workers;
