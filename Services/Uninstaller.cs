@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using Microsoft.Win32;
+using WinGovernor.Models;
+using WinGovernor.Services.StartupOrchestration;
 
 namespace WinGovernor.Services
 {
@@ -97,6 +99,25 @@ namespace WinGovernor.Services
             App.StopStaleInstancesAndCleanBak();
             TurboBoostService.PausedServices.RestoreAll();
 
+            // Always restore any active startup orchestration snapshot before deleting files (interactive & quiet).
+            StartupRecoveryResult startupRecovery = RestoreStartupOrchestrationSnapshot();
+            if (!startupRecovery.Succeeded)
+            {
+                var failedSummary = startupRecovery.FailedEntries.Select(f => $"{f.EntryId}: {f.ErrorMessage}").ToList();
+                if (quiet)
+                {
+                    throw new InvalidOperationException(
+                        $"Startup orchestration recovery retained {startupRecovery.RetainedRecordCount} record(s): {string.Join("; ", failedSummary)}");
+                }
+
+                if (Show(
+                    $"These startup entries could not be restored:\n\n{string.Join("\n", failedSummary)}\n\nTheir original values stay saved on this PC for retry. Uninstall anyway?",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
+
             if (restore)
             {
                 var failed = tweaks.GetTweaks().Where(t => tweaks.HasOriginals(t.Id))
@@ -113,7 +134,13 @@ namespace WinGovernor.Services
             if (deleteData == MessageBoxResult.Yes)
             {
                 string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinGovernor");
-                if (Directory.Exists(data)) Directory.Delete(data, recursive: true);
+                if (Directory.Exists(data))
+                {
+                    if (ShouldPreserveSnapshotFile(startupRecovery))
+                        DeleteDirectoryPreservingFile(data, Path.GetFileName(Program.DefaultStartupSnapshotPath));
+                    else
+                        Directory.Delete(data, recursive: true);
+                }
                 Registry.CurrentUser.DeleteSubKeyTree(AppKeyPath, throwOnMissingSubKey: false);
                 // This key also holds the saved originals and paused services. Keep it while either is still needed.
                 if (CanDeleteMachineAppKey(Registry.LocalMachine, AppKeyPath, TurboBoostService.PausedServices.Names.Count))
@@ -138,6 +165,35 @@ namespace WinGovernor.Services
             if (!quiet)
                 Show("WinGovernor will be removed when you close this message.", MessageBoxButton.OK, MessageBoxImage.Information);
             using var cleanup = Process.Start(CleanupCommand(ManagedInstall.ExecutablePath, $@"HKLM\{EntryPath}"));
+        }
+
+        internal static StartupRecoveryResult RestoreStartupOrchestrationSnapshot(StartupSnapshotManager? snapshotManager = null)
+        {
+            var manager = snapshotManager ?? new StartupSnapshotManager(
+                new FileStartupSnapshotStore(Program.DefaultStartupSnapshotPath),
+                new Program.WindowsStartupStateMutator());
+            return manager.RestoreOriginalStartup();
+        }
+
+        internal static bool ShouldPreserveSnapshotFile(StartupRecoveryResult? recoveryResult) =>
+            recoveryResult != null && (!recoveryResult.Succeeded || recoveryResult.RetainedRecordCount > 0);
+
+        internal static void DeleteDirectoryPreservingFile(string directory, string preserveFileName)
+        {
+            foreach (string subDir in Directory.EnumerateDirectories(directory))
+            {
+                try { Directory.Delete(subDir, recursive: true); }
+                catch (Exception ex) { Debug.WriteLine($"[Uninstall] Could not delete {subDir}: {ex.Message}"); }
+            }
+
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                if (string.Equals(Path.GetFileName(file), preserveFileName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                try { File.Delete(file); }
+                catch (Exception ex) { Debug.WriteLine($"[Uninstall] Could not delete {file}: {ex.Message}"); }
+            }
         }
 
         internal static bool CanDeleteMachineAppKey(RegistryKey root, string appKeyPath, int pausedServiceCount)

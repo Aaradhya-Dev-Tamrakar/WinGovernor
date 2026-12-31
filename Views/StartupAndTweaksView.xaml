@@ -88,6 +88,113 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </Border>
+
+            <!-- Startup Orchestration Section -->
+            <Grid Margin="0,28,0,12">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="STARTUP ORCHESTRATION" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+                    <Border CornerRadius="4" Background="{DynamicResource BadgeBgPrimary}" BorderBrush="{DynamicResource BadgeBorderPrimary}" BorderThickness="1" Padding="6,2" Margin="10,0,0,0">
+                        <TextBlock Text="Read-Only Scan &amp; Snapshot Rollback" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentPrimary}"/>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="BtnScanStartup" Content="Scan Inventory" Style="{StaticResource SecondaryButton}"
+                            Padding="12,5" FontSize="11" Margin="0,0,8,0" Click="BtnScanStartup_Click"
+                            AutomationProperties.Name="Scan startup inventory read-only"/>
+                    <Button x:Name="BtnApplyStartupProfile" Content="Apply Profile" Style="{StaticResource PrimaryButton}"
+                            Padding="12,5" FontSize="11" Margin="0,0,8,0" Click="BtnApplyStartupProfile_Click"
+                            AutomationProperties.Name="Validate and apply startup profile"/>
+                    <Button x:Name="BtnRestoreStartupSnapshot" Content="Restore Snapshot" Style="{StaticResource SecondaryButton}"
+                            Padding="12,5" FontSize="11" Click="BtnRestoreStartupSnapshot_Click"
+                            AutomationProperties.Name="Restore original startup snapshot"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Drift / Conflict Alert Banner -->
+            <Border x:Name="BorderStartupConflict" Visibility="Collapsed"
+                    Background="{DynamicResource BadgeBgWarning}" BorderBrush="{DynamicResource BadgeBorderWarning}"
+                    BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                        <TextBlock Text="Startup drift or conflict detected" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentOrange}" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="TxtStartupConflict" FontSize="11.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                    <Button x:Name="BtnResolveConflicts" Grid.Column="1" Content="Resolve" Style="{StaticResource SecondaryButton}"
+                            Padding="10,4" FontSize="11" VerticalAlignment="Center" Click="BtnResolveConflicts_Click"/>
+                </Grid>
+            </Border>
+
+            <!-- Review Gate Validation Banner -->
+            <Border x:Name="BorderStartupValidation" Visibility="Collapsed"
+                    Background="{DynamicResource BadgeBgWarning}" BorderBrush="{DynamicResource BadgeBorderWarning}"
+                    BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="Review required before applying" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentOrange}" Margin="0,0,0,2"/>
+                    <TextBlock x:Name="TxtStartupValidation" FontSize="11.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardPanel}" Padding="16,14">
+                <StackPanel>
+                    <TextBlock x:Name="TxtStartupSummary"
+                               Text="No scan run yet. Click Scan Inventory for a read-only snapshot across Windows Services, Run keys, Startup folders, and Scheduled Tasks."
+                               FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12"
+                               AutomationProperties.LiveSetting="Polite"/>
+
+                    <ItemsControl x:Name="IcStartupEntries">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderCard}" BorderThickness="0,0,0,1" Padding="0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="190"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                                                <Border CornerRadius="4" Background="{DynamicResource BadgeBgPrimary}" BorderBrush="{DynamicResource BadgeBorderPrimary}" BorderThickness="1" Padding="5,1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding SourceLabel}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentPrimary}"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Location}" FontSize="11" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+
+                                        <Border Grid.Column="1" CornerRadius="4" Background="{DynamicResource BgCardSubtle}" BorderBrush="{DynamicResource BorderCard}" BorderThickness="1"
+                                                Padding="6,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding EligibilityLabel}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                                        </Border>
+
+                                        <ComboBox Grid.Column="2" VerticalAlignment="Center" FontSize="11.5"
+                                                  ItemsSource="{Binding AvailableDecisions}"
+                                                  DisplayMemberPath="Label"
+                                                  SelectedValuePath="Value"
+                                                  SelectedValue="{Binding Decision, Mode=TwoWay}"
+                                                  IsEnabled="{Binding IsEditable}"
+                                                  SelectionChanged="StartupDecision_SelectionChanged"
+                                                  AutomationProperties.Name="Startup decision"/>
+
+                                        <Button Grid.Column="3" Content="Launch" Style="{StaticResource SecondaryButton}"
+                                                Padding="8,4" FontSize="10.5" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                Visibility="{Binding CanLaunchOnDemand}"
+                                                Tag="{Binding EntryId}"
+                                                Click="BtnLaunchManaged_Click"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>
