@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
@@ -10,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
 using WinGovernor.Models;
+using WinGovernor.Native;
 using WinGovernor.Services;
 using WinGovernor.Services.Storage;
 
@@ -17,6 +19,16 @@ namespace WinGovernor.Views
 {
     public partial class StorageView : UserControl
     {
+        internal enum CleanerWorkflowState
+        {
+            Idle,
+            ManifestPreviewReady,
+            ManifestApproved,
+            Quarantined,
+            RolledBack,
+            Failed,
+        }
+
         internal sealed record ClassificationRow(
             string RelativeLabel,
             string Owner,
@@ -26,22 +38,73 @@ namespace WinGovernor.Views
             string LogicalSize,
             long LogicalBytes);
 
+        internal sealed record PythonEnvironmentRow(
+            string EnvironmentLabel,
+            string FullPath,
+            string DispositionLabel,
+            string SafetyStatus,
+            int ProjectCount,
+            string LogicalSize,
+            long LogicalBytes,
+            bool IsCleanupCandidate);
+
+        internal sealed class DuplicateBuildRow
+        {
+            public string FileName { get; init; } = string.Empty;
+            public string MatchLabel { get; init; } = string.Empty;
+            public string SafetyStatus { get; init; } = string.Empty;
+            public int CopyCount { get; init; }
+            public long FileSizeBytes { get; init; }
+            public string FileSize { get; init; } = "0 B";
+            public long ReclaimableBytes { get; init; }
+            public string ReclaimableSize { get; init; } = "0 B";
+            public IReadOnlyList<string> Paths { get; init; } = Array.Empty<string>();
+            public IReadOnlyList<string> RelativePaths { get; init; } = Array.Empty<string>();
+            public string? Sha256 { get; init; }
+            public bool IsVerified { get; init; }
+            public bool CanStageDuplicates { get; init; }
+            public bool IsSelectedForReview { get; set; }
+        }
+
+        internal sealed record ManifestPreviewRow(
+            string RelativePath,
+            string Category,
+            string Reason,
+            string SizeLabel,
+            string HashPreview);
+
         public event Action<string>? OnStatusNotification;
 
         private readonly StorageInventoryEngine _engine = new();
+        private readonly PythonEnvironmentAnalyzer _pythonAnalyzer = new();
+        private readonly DuplicateBuildAnalyzer _duplicateAnalyzer = new();
         private readonly ObservableCollection<ClassificationRow> _rows = new();
+        private readonly ObservableCollection<PythonEnvironmentRow> _pythonEnvRows = new();
+        private readonly ObservableCollection<DuplicateBuildRow> _duplicateRows = new();
+        private readonly ObservableCollection<ManifestPreviewRow> _manifestRows = new();
         private readonly ObservableCollection<StorageAdvisorSuggestion> _advisorSuggestions = new();
         private static readonly HttpClient SharedAdvisorHttpClient = new() { Timeout = TimeSpan.FromSeconds(25) };
         private IReadOnlyList<StorageClassificationItem> _lastClassified = Array.Empty<StorageClassificationItem>();
+        private string? _lastScanRoot;
+        private StorageCleanupManifest? _currentManifest;
+        private string? _activeJournalPath;
+        private CleanerWorkflowState _workflowState = CleanerWorkflowState.Idle;
         private CancellationTokenSource? _activeScanCts;
         public bool IsScanning => _activeScanCts != null;
+        internal CleanerWorkflowState WorkflowState => _workflowState;
+        internal StorageCleanupManifest? CurrentManifest => _currentManifest;
+        internal string? ActiveJournalPath => _activeJournalPath;
         private bool _isScanning;
 
         public StorageView()
         {
             InitializeComponent();
             GridClassifications.ItemsSource = _rows;
+            GridPythonEnvs.ItemsSource = _pythonEnvRows;
+            GridDuplicates.ItemsSource = _duplicateRows;
+            GridManifestEntries.ItemsSource = _manifestRows;
             ListAdvisorSuggestions.ItemsSource = _advisorSuggestions;
+            UpdateCleanerControls();
         }
 
         internal static string FormatBytes(long bytes)
@@ -130,13 +193,26 @@ namespace WinGovernor.Views
             TxtProgress.Text = $"Scanning with up to {options.MaxWorkers} workers...";
             BorderUncertainty.Visibility = Visibility.Collapsed;
             _rows.Clear();
+            _pythonEnvRows.Clear();
+            _duplicateRows.Clear();
             _advisorSuggestions.Clear();
             _lastClassified = Array.Empty<StorageClassificationItem>();
+            _lastScanRoot = folderPath;
+            ResetManifestPreview(clearJournal: false);
             ListAdvisorSuggestions.Visibility = Visibility.Collapsed;
             BtnExplainUnknowns.IsEnabled = false;
             GridClassifications.Visibility = Visibility.Collapsed;
             TxtEmptyClassifications.Visibility = Visibility.Visible;
             TxtEmptyClassifications.Text = "Scanning...";
+            GridPythonEnvs.Visibility = Visibility.Collapsed;
+            TxtEmptyPythonEnvs.Visibility = Visibility.Visible;
+            TxtEmptyPythonEnvs.Text = "Scanning Python environments...";
+            TxtPythonEnvCount.Text = "Scanning...";
+            GridDuplicates.Visibility = Visibility.Collapsed;
+            TxtEmptyDuplicates.Visibility = Visibility.Visible;
+            TxtEmptyDuplicates.Text = "Scanning duplicate build artifacts...";
+            TxtDuplicateCount.Text = "Scanning...";
+            bool verifyHashes = ChkVerifyDuplicateHashes.IsChecked == true;
 
             var progress = new Progress<StorageScanProgress>(p =>
             {
@@ -152,8 +228,26 @@ namespace WinGovernor.Views
                 IReadOnlyList<StorageClassificationItem> classified = await Task.Run(
                     () => StorageClassifier.ClassifyTopLevelGroups(folderPath, _activeScanCts.Token),
                     _activeScanCts.Token);
+                IReadOnlyList<PythonEnvironmentRow> pythonEnvs = await Task.Run(
+                    () => _pythonAnalyzer.Analyze(folderPath, context: null, _activeScanCts.Token)
+                        .Select(f => MapPythonEnvironmentFinding(
+                            f,
+                            folderPath,
+                            EstimateDirectoryBytesSafe(f.EnvironmentPath, _activeScanCts.Token)))
+                        .OrderByDescending(static r => r.LogicalBytes)
+                        .ToList(),
+                    _activeScanCts.Token);
+                IReadOnlyList<DuplicateBuildRow> duplicates = await Task.Run(
+                    () => _duplicateAnalyzer.Analyze(
+                            folderPath,
+                            new DuplicateScanOptions { VerifyContentHash = verifyHashes },
+                            _activeScanCts.Token)
+                        .Select(f => MapDuplicateBuildFinding(f, folderPath))
+                        .OrderByDescending(static r => r.ReclaimableBytes)
+                        .ToList(),
+                    _activeScanCts.Token);
 
-                ApplyResults(summary, classified, cancelled: false);
+                ApplyResults(summary, classified, pythonEnvs, duplicates, cancelled: false);
                 ScanProgressBar.IsIndeterminate = false;
                 ScanProgressBar.Value = 100;
                 TxtProgress.Text = summary.TimedOut
@@ -199,12 +293,15 @@ namespace WinGovernor.Views
                 BtnBrowse.IsEnabled = true;
                 BtnCancel.IsEnabled = false;
                 _isScanning = false;
+                UpdateCleanerControls();
             }
         }
 
         private void ApplyResults(
             StorageInventorySummary summary,
             IReadOnlyList<StorageClassificationItem> classified,
+            IReadOnlyList<PythonEnvironmentRow> pythonEnvs,
+            IReadOnlyList<DuplicateBuildRow> duplicates,
             bool cancelled)
         {
             TxtTotalSize.Text = FormatBytes(summary.TotalBytes);
@@ -238,6 +335,32 @@ namespace WinGovernor.Views
             TxtEmptyClassifications.Visibility = hasRows ? Visibility.Collapsed : Visibility.Visible;
             if (!hasRows) TxtEmptyClassifications.Text = "No top-level groups found.";
 
+            _pythonEnvRows.Clear();
+            foreach (PythonEnvironmentRow env in pythonEnvs)
+                _pythonEnvRows.Add(env);
+            bool hasEnvs = _pythonEnvRows.Count > 0;
+            GridPythonEnvs.Visibility = hasEnvs ? Visibility.Visible : Visibility.Collapsed;
+            TxtEmptyPythonEnvs.Visibility = hasEnvs ? Visibility.Collapsed : Visibility.Visible;
+            if (!hasEnvs) TxtEmptyPythonEnvs.Text = "No Python environments found in this folder.";
+            int candidateEnvs = _pythonEnvRows.Count(static e => e.IsCleanupCandidate);
+            TxtPythonEnvCount.Text = candidateEnvs > 0
+                ? $"{_pythonEnvRows.Count} found ({candidateEnvs} cleanup candidate{(candidateEnvs == 1 ? string.Empty : "s")})"
+                : $"{_pythonEnvRows.Count} found";
+
+            _duplicateRows.Clear();
+            foreach (DuplicateBuildRow dup in duplicates)
+                _duplicateRows.Add(dup);
+            bool hasDuplicates = _duplicateRows.Count > 0;
+            GridDuplicates.Visibility = hasDuplicates ? Visibility.Visible : Visibility.Collapsed;
+            TxtEmptyDuplicates.Visibility = hasDuplicates ? Visibility.Collapsed : Visibility.Visible;
+            if (!hasDuplicates) TxtEmptyDuplicates.Text = "No duplicate build artifacts found in this folder.";
+            long extraBytes = _duplicateRows.Sum(static d => d.ReclaimableBytes);
+            TxtDuplicateCount.Text = hasDuplicates
+                ? $"{_duplicateRows.Count} group{(_duplicateRows.Count == 1 ? string.Empty : "s")} ({FormatBytes(extraBytes)} extra)"
+                : "0 groups found";
+
+            UpdateCleanerControls();
+
             var notes = new List<string>();
             if (cancelled) notes.Add("Scan cancelled before completion.");
             if (summary.TimedOut) notes.Add("One or more workers timed out; totals may be incomplete.");
@@ -257,6 +380,371 @@ namespace WinGovernor.Views
                 : unknownCount == 0
                     ? "No Unknown groups found in this scan."
                     : $"{unknownCount} Unknown group{(unknownCount == 1 ? string.Empty : "s")} ready for optional metadata explanation.";
+        }
+
+        internal static PythonEnvironmentRow MapPythonEnvironmentFinding(
+            PythonEnvironmentFinding finding,
+            string scanRoot,
+            long logicalBytes)
+        {
+            (string dispositionLabel, string safetyStatus) = finding.Disposition switch
+            {
+                PythonEnvironmentDisposition.SuggestForCleanup => (
+                    "Cleanup candidate",
+                    "Safe to review — no active use or project link"),
+                PythonEnvironmentDisposition.Shared => (
+                    "Shared",
+                    "Protected — shared across projects or central env folder"),
+                PythonEnvironmentDisposition.InUse => (
+                    "In use",
+                    "Protected — active process, env var, PATH, or lockfile"),
+                PythonEnvironmentDisposition.SingleProjectAssociated => (
+                    "Project-linked",
+                    "Protected — linked to a project directory"),
+                _ => (
+                    "Ambiguous",
+                    "Review required — incomplete environment metadata"),
+            };
+
+            return new PythonEnvironmentRow(
+                EnvironmentLabel: ToRelativeDisplayPath(scanRoot, finding.EnvironmentPath),
+                FullPath: finding.EnvironmentPath,
+                DispositionLabel: dispositionLabel,
+                SafetyStatus: safetyStatus,
+                ProjectCount: finding.AssociatedProjects.Count,
+                LogicalSize: FormatBytes(logicalBytes),
+                LogicalBytes: logicalBytes,
+                IsCleanupCandidate: finding.IsCleanupSuggestion);
+        }
+
+        internal static DuplicateBuildRow MapDuplicateBuildFinding(
+            DuplicateBuildFinding finding,
+            string scanRoot)
+        {
+            bool isVerified = finding.MatchKind == DuplicateMatchKind.ContentHash;
+            bool isProtected = finding.Classification?.ProtectedSource == true;
+            string matchLabel = isVerified ? "SHA-256 verified" : "Size/name hint only";
+            string safetyStatus = isProtected
+                ? "Protected source — do not stage"
+                : isVerified
+                    ? "Verified duplicate — reviewable"
+                    : "Hint only — verify SHA-256 first";
+            long reclaimable = finding.Paths.Count > 1
+                ? finding.SizeBytes * (finding.Paths.Count - 1)
+                : 0;
+
+            return new DuplicateBuildRow
+            {
+                FileName = finding.FileName,
+                MatchLabel = matchLabel,
+                SafetyStatus = safetyStatus,
+                CopyCount = finding.Paths.Count,
+                FileSizeBytes = finding.SizeBytes,
+                FileSize = FormatBytes(finding.SizeBytes),
+                ReclaimableBytes = reclaimable,
+                ReclaimableSize = FormatBytes(reclaimable),
+                Paths = finding.Paths,
+                RelativePaths = finding.Paths.Select(p => ToRelativeDisplayPath(scanRoot, p)).ToList(),
+                Sha256 = finding.Sha256,
+                IsVerified = isVerified,
+                CanStageDuplicates = isVerified && !isProtected && finding.Paths.Count > 1,
+                IsSelectedForReview = false,
+            };
+        }
+
+        private static string ToRelativeDisplayPath(string scanRoot, string fullPath)
+        {
+            try
+            {
+                string root = StorageNativeMethods.ExpandLongPath(Path.GetFullPath(scanRoot));
+                string target = StorageNativeMethods.ExpandLongPath(Path.GetFullPath(fullPath));
+                string relative = Path.GetRelativePath(root, target);
+                return relative == "." ? Path.GetFileName(target) : relative;
+            }
+            catch
+            {
+                return fullPath;
+            }
+        }
+
+        private static long EstimateDirectoryBytesSafe(string directoryPath, CancellationToken cancellationToken)
+        {
+            long total = 0;
+            var stack = new Stack<string>();
+            stack.Push(directoryPath);
+            while (stack.Count > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string current = stack.Pop();
+                if (!StorageNativeMethods.TryGetFileAttributes(current, out uint dirAttrs)
+                    || StorageScanPolicy.IsBlockedAttributes(dirAttrs, isDriveRoot: false))
+                    continue;
+
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(current))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!StorageNativeMethods.TryGetFileAttributes(file, out uint attrs)
+                            || StorageScanPolicy.IsBlockedAttributes(attrs, isDriveRoot: false))
+                            continue;
+                        try { total += new FileInfo(file).Length; } catch { }
+                    }
+
+                    foreach (string sub in Directory.EnumerateDirectories(current))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (StorageNativeMethods.TryGetFileAttributes(sub, out uint subAttrs)
+                            && !StorageScanPolicy.IsBlockedAttributes(subAttrs, isDriveRoot: false))
+                            stack.Push(sub);
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return total;
+        }
+
+        internal StorageCleanupManifest BuildManifestPreview(
+            string rootPath,
+            IEnumerable<(string RelativePath, string Category, string Reason)> targets)
+        {
+            StorageCleanupManifest manifest = StorageCleanupManifestBuilder.Build(rootPath, targets);
+            _currentManifest = manifest;
+            _manifestRows.Clear();
+            foreach (StorageManifestEntry entry in manifest.Entries)
+            {
+                string hashPreview = entry.Identity.Sha256Hex.Length >= 12
+                    ? entry.Identity.Sha256Hex[..12]
+                    : entry.Identity.Sha256Hex;
+                _manifestRows.Add(new ManifestPreviewRow(
+                    RelativePath: entry.RelativePath,
+                    Category: entry.Category,
+                    Reason: entry.Reason,
+                    SizeLabel: FormatBytes(entry.Identity.SizeBytes),
+                    HashPreview: hashPreview));
+            }
+
+            ChkConfirmManifestReview.IsChecked = false;
+            _workflowState = manifest.Entries.Count > 0
+                ? CleanerWorkflowState.ManifestPreviewReady
+                : CleanerWorkflowState.Idle;
+            GridManifestEntries.Visibility = _manifestRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            TxtManifestStatus.Text = _manifestRows.Count > 0
+                ? $"Preview ready: {_manifestRows.Count} file{(_manifestRows.Count == 1 ? string.Empty : "s")} captured (unapproved). Review every entry and tick the confirmation box to enable approval."
+                : "No eligible files were included in the manifest.";
+            UpdateCleanerControls();
+            return manifest;
+        }
+
+        internal bool ApproveCurrentManifest(bool reviewConfirmed)
+        {
+            if (!reviewConfirmed || _currentManifest == null || _currentManifest.Entries.Count == 0)
+            {
+                TxtManifestStatus.Text = "Approval blocked: review confirmation is required before approving a manifest.";
+                UpdateCleanerControls();
+                return false;
+            }
+
+            _currentManifest = StorageCleanupManifestBuilder.Approve(_currentManifest);
+            _workflowState = CleanerWorkflowState.ManifestApproved;
+            TxtManifestStatus.Text = $"Manifest approved ({_currentManifest.Entries.Count} file{(_currentManifest.Entries.Count == 1 ? string.Empty : "s")}). You may now quarantine these files reversibly.";
+            UpdateCleanerControls();
+            return true;
+        }
+
+        internal StorageQuarantineResult ExecuteQuarantine(
+            string quarantineRoot,
+            string journalPath,
+            bool executionConfirmed)
+        {
+            if (!executionConfirmed)
+            {
+                return new StorageQuarantineResult(
+                    Succeeded: false,
+                    JournalPath: journalPath,
+                    FinalState: StorageQuarantineJournalState.Failed,
+                    MovedCount: 0,
+                    RolledBackCount: 0,
+                    Error: "Explicit user confirmation is required before quarantining files.",
+                    DriftFindings: Array.Empty<StorageDriftFinding>());
+            }
+
+            if (_currentManifest == null || !_currentManifest.IsApproved)
+            {
+                return new StorageQuarantineResult(
+                    Succeeded: false,
+                    JournalPath: journalPath,
+                    FinalState: StorageQuarantineJournalState.Failed,
+                    MovedCount: 0,
+                    RolledBackCount: 0,
+                    Error: "Cannot quarantine without an explicitly reviewed and approved manifest.",
+                    DriftFindings: Array.Empty<StorageDriftFinding>());
+            }
+
+            StorageQuarantineResult result = StorageQuarantineService.Quarantine(
+                _currentManifest,
+                quarantineRoot,
+                journalPath);
+
+            if (result.Succeeded)
+            {
+                _activeJournalPath = result.JournalPath;
+                _workflowState = CleanerWorkflowState.Quarantined;
+                TxtJournalLocation.Text = $"Recovery journal: {result.JournalPath}";
+                TxtJournalLocation.Visibility = Visibility.Visible;
+                TxtManifestStatus.Text = $"Quarantined {result.MovedCount} file{(result.MovedCount == 1 ? string.Empty : "s")} reversibly. Use Restore / Rollback to return them with identity verification.";
+                OnStatusNotification?.Invoke($"Quarantined {result.MovedCount} file(s) with rollback journal.");
+            }
+            else
+            {
+                _workflowState = CleanerWorkflowState.Failed;
+                TxtManifestStatus.Text = result.Error ?? "Quarantine failed.";
+                OnStatusNotification?.Invoke($"▲ Quarantine failed: {TxtManifestStatus.Text}");
+            }
+
+            UpdateCleanerControls();
+            return result;
+        }
+
+        internal StorageRollbackResult ExecuteRollback(string journalPath)
+        {
+            StorageRollbackResult result = StorageQuarantineService.Rollback(journalPath);
+            if (result.Succeeded)
+            {
+                _workflowState = CleanerWorkflowState.RolledBack;
+                TxtManifestStatus.Text = $"Rollback complete: {result.RestoredCount} restored, {result.AlreadyRestoredCount} already restored.";
+                OnStatusNotification?.Invoke($"Storage rollback complete ({result.RestoredCount} restored).");
+            }
+            else
+            {
+                _workflowState = CleanerWorkflowState.Failed;
+                TxtManifestStatus.Text = result.Error ?? "Rollback encountered errors.";
+                OnStatusNotification?.Invoke($"▲ Storage rollback failed: {TxtManifestStatus.Text}");
+            }
+
+            UpdateCleanerControls();
+            return result;
+        }
+
+        private void ResetManifestPreview(bool clearJournal)
+        {
+            _currentManifest = null;
+            _manifestRows.Clear();
+            GridManifestEntries.Visibility = Visibility.Collapsed;
+            ChkConfirmManifestReview.IsChecked = false;
+            if (clearJournal)
+            {
+                _activeJournalPath = null;
+                TxtJournalLocation.Text = string.Empty;
+                TxtJournalLocation.Visibility = Visibility.Collapsed;
+                _workflowState = CleanerWorkflowState.Idle;
+            }
+            else if (_workflowState != CleanerWorkflowState.Quarantined)
+            {
+                _workflowState = CleanerWorkflowState.Idle;
+            }
+            UpdateCleanerControls();
+        }
+
+        private void UpdateCleanerControls()
+        {
+            bool hasManifestEntries = _currentManifest != null && _currentManifest.Entries.Count > 0;
+            bool isPreview = _workflowState == CleanerWorkflowState.ManifestPreviewReady && hasManifestEntries;
+            bool isApproved = _currentManifest?.IsApproved == true && _workflowState == CleanerWorkflowState.ManifestApproved;
+            bool canRollback = !string.IsNullOrWhiteSpace(_activeJournalPath)
+                && File.Exists(_activeJournalPath)
+                && _workflowState is CleanerWorkflowState.Quarantined or CleanerWorkflowState.Failed;
+
+            BtnBuildManifest.IsEnabled = !_isScanning && !string.IsNullOrWhiteSpace(_lastScanRoot) && _duplicateRows.Any(static d => d.CanStageDuplicates);
+            ChkConfirmManifestReview.IsEnabled = isPreview;
+            BtnApproveManifest.IsEnabled = isPreview && ChkConfirmManifestReview.IsChecked == true;
+            BtnExecuteQuarantine.IsEnabled = isApproved;
+            BtnRollback.IsEnabled = canRollback;
+            TxtWorkflowState.Text = _workflowState switch
+            {
+                CleanerWorkflowState.Idle => "Idle",
+                CleanerWorkflowState.ManifestPreviewReady => "Preview (Unapproved)",
+                CleanerWorkflowState.ManifestApproved => "Approved",
+                CleanerWorkflowState.Quarantined => "Quarantined",
+                CleanerWorkflowState.RolledBack => "Rolled Back",
+                CleanerWorkflowState.Failed => "Failed",
+                _ => "Idle",
+            };
+        }
+
+        private void ChkConfirmManifestReview_Changed(object sender, RoutedEventArgs e)
+        {
+            UpdateCleanerControls();
+        }
+
+        private void BtnBuildManifest_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_lastScanRoot)) return;
+            var targets = new List<(string RelativePath, string Category, string Reason)>();
+            foreach (DuplicateBuildRow row in _duplicateRows.Where(static d => d.IsSelectedForReview))
+            {
+                if (!row.CanStageDuplicates) continue;
+                // Preserve the first copy and queue only extra verified copies for review.
+                for (int i = 1; i < row.RelativePaths.Count; i++)
+                {
+                    targets.Add((
+                        row.RelativePaths[i],
+                        "duplicate-build",
+                        $"Verified SHA-256 duplicate of {row.FileName}"));
+                }
+            }
+
+            if (targets.Count == 0)
+            {
+                TxtManifestStatus.Text = "Select at least one SHA-256 verified, non-protected duplicate group to prepare a manifest.";
+                return;
+            }
+
+            try
+            {
+                BuildManifestPreview(_lastScanRoot, targets);
+            }
+            catch (Exception ex)
+            {
+                _workflowState = CleanerWorkflowState.Failed;
+                TxtManifestStatus.Text = $"Could not build manifest preview: {ex.Message}";
+                UpdateCleanerControls();
+            }
+        }
+
+        private void BtnApproveManifest_Click(object sender, RoutedEventArgs e)
+        {
+            ApproveCurrentManifest(ChkConfirmManifestReview.IsChecked == true);
+        }
+
+        private void BtnExecuteQuarantine_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentManifest == null || !_currentManifest.IsApproved) return;
+            MessageBoxResult confirmation = MessageBox.Show(
+                $"Move {_currentManifest.Entries.Count} reviewed file{(_currentManifest.Entries.Count == 1 ? string.Empty : "s")} to reversible quarantine?\n\nFiles are NOT permanently deleted and can be restored from the recovery journal.",
+                "Confirm reversible quarantine",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (confirmation != MessageBoxResult.Yes) return;
+
+            string quarantineRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WinGovernor",
+                "StorageQuarantine");
+            string journalPath = Path.Combine(
+                quarantineRoot,
+                "journals",
+                $"{_currentManifest.ManifestId}.journal.json");
+            ExecuteQuarantine(quarantineRoot, journalPath, executionConfirmed: true);
+        }
+
+        private void BtnRollback_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrWhiteSpace(_activeJournalPath)) return;
+            ExecuteRollback(_activeJournalPath);
         }
 
         private async void BtnExplainUnknowns_Click(object sender, RoutedEventArgs e)
