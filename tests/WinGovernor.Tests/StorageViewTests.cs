@@ -72,14 +72,27 @@ public sealed class StorageViewTests : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(btnScan)));
             Assert.False(string.IsNullOrWhiteSpace(AutomationProperties.GetName(btnCancel)));
 
-            // Strictly read-only: no destructive button labels anywhere in the logical tree.
-            string[] forbidden = ["delete", "remove", "clean", "purge", "quarantine", "erase"];
+            // No irreversible button labels anywhere in the logical tree; quarantine must start disabled until reviewed & approved.
+            string[] forbidden = ["delete", "remove", "purge", "erase"];
             foreach (Button button in EnumerateLogicalChildren<Button>(view))
             {
                 string label = button.Content?.ToString() ?? string.Empty;
                 foreach (string word in forbidden)
                     Assert.DoesNotContain(word, label, StringComparison.OrdinalIgnoreCase);
             }
+
+            var btnBuildManifest = Assert.IsType<Button>(view.FindName("BtnBuildManifest"));
+            var btnApproveManifest = Assert.IsType<Button>(view.FindName("BtnApproveManifest"));
+            var btnExecuteQuarantine = Assert.IsType<Button>(view.FindName("BtnExecuteQuarantine"));
+            var btnRollback = Assert.IsType<Button>(view.FindName("BtnRollback"));
+            var chkReview = Assert.IsType<CheckBox>(view.FindName("ChkConfirmManifestReview"));
+
+            Assert.False(btnBuildManifest.IsEnabled);
+            Assert.False(btnApproveManifest.IsEnabled);
+            Assert.False(btnExecuteQuarantine.IsEnabled);
+            Assert.False(btnRollback.IsEnabled);
+            Assert.False(chkReview.IsEnabled);
+            Assert.NotEqual(true, chkReview.IsChecked);
         });
     }
 

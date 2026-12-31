@@ -177,6 +177,191 @@
                 </StackPanel>
             </Border>
 
+            <!-- Python Environments Analyzer Card (Read-Only) -->
+            <Border Style="{StaticResource CardPanel}" Padding="16,14" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <TextBlock x:Name="TxtPythonEnvCount" DockPanel.Dock="Right" Text="0 found" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                        <TextBlock Text="PYTHON ENVIRONMENTS (ANALYZER)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
+                    </DockPanel>
+                    <TextBlock x:Name="TxtEmptyPythonEnvs" Text="No Python environments detected yet. Run a scan to inspect virtual environments read-only." FontSize="12" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
+                    <DataGrid x:Name="GridPythonEnvs" Visibility="Collapsed" AutoGenerateColumns="False"
+                              IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                              CanUserReorderColumns="False" HeadersVisibility="Column"
+                              GridLinesVisibility="Horizontal" SelectionMode="Single"
+                              Background="{DynamicResource BgCard}" RowBackground="{DynamicResource BgCard}"
+                              AlternatingRowBackground="{DynamicResource BgCardSubtle}"
+                              Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderCard}"
+                              BorderThickness="1" HorizontalGridLinesBrush="{DynamicResource BorderCard}"
+                              MaxHeight="240" AutomationProperties.Name="Python environment analysis findings">
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="{DynamicResource BgCardSubtle}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderCard}"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="Padding" Value="10,7"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+                        <DataGrid.CellStyle>
+                            <Style TargetType="DataGridCell">
+                                <Setter Property="Padding" Value="10,6"/>
+                                <Setter Property="BorderThickness" Value="0"/>
+                            </Style>
+                        </DataGrid.CellStyle>
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentLabel}" Width="2*"/>
+                            <DataGridTextColumn Header="Status" Binding="{Binding DispositionLabel}" Width="*"/>
+                            <DataGridTextColumn Header="Safety" Binding="{Binding SafetyStatus}" Width="1.6*"/>
+                            <DataGridTextColumn Header="Projects" Binding="{Binding ProjectCount}" Width="Auto"/>
+                            <DataGridTextColumn Header="Logical Size" Binding="{Binding LogicalSize}" Width="Auto"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Duplicate Build Artifacts Analyzer Card (Read-Only) -->
+            <Border Style="{StaticResource CardPanel}" Padding="16,14" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <CheckBox x:Name="ChkVerifyDuplicateHashes" DockPanel.Dock="Right" Content="Verify SHA-256 hashes on scan"
+                                  FontSize="11.5" Foreground="{DynamicResource TextSecondary}" VerticalContentAlignment="Center"
+                                  IsChecked="False" AutomationProperties.Name="Verify duplicate file SHA-256 hashes during scan"/>
+                        <StackPanel>
+                            <TextBlock Text="DUPLICATE BUILD ARTIFACTS (ANALYZER)" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
+                            <TextBlock x:Name="TxtDuplicateCount" Text="0 groups found" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="TxtEmptyDuplicates" Text="No duplicate build files detected yet. Size/name hints are shown by default; enable SHA-256 verification for content-verified matches." FontSize="12" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
+                    <DataGrid x:Name="GridDuplicates" Visibility="Collapsed" AutoGenerateColumns="False"
+                              IsReadOnly="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                              CanUserReorderColumns="False" HeadersVisibility="Column"
+                              GridLinesVisibility="Horizontal" SelectionMode="Single"
+                              Background="{DynamicResource BgCard}" RowBackground="{DynamicResource BgCard}"
+                              AlternatingRowBackground="{DynamicResource BgCardSubtle}"
+                              Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderCard}"
+                              BorderThickness="1" HorizontalGridLinesBrush="{DynamicResource BorderCard}"
+                              MaxHeight="240" AutomationProperties.Name="Duplicate build artifact findings">
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="{DynamicResource BgCardSubtle}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderCard}"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="Padding" Value="10,7"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+                        <DataGrid.CellStyle>
+                            <Style TargetType="DataGridCell">
+                                <Setter Property="Padding" Value="10,6"/>
+                                <Setter Property="BorderThickness" Value="0"/>
+                            </Style>
+                        </DataGrid.CellStyle>
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header="Review" Binding="{Binding IsSelectedForReview, UpdateSourceTrigger=PropertyChanged}" Width="Auto"/>
+                            <DataGridTextColumn Header="File" Binding="{Binding FileName}" IsReadOnly="True" Width="1.4*"/>
+                            <DataGridTextColumn Header="Match" Binding="{Binding MatchLabel}" IsReadOnly="True" Width="*"/>
+                            <DataGridTextColumn Header="Safety" Binding="{Binding SafetyStatus}" IsReadOnly="True" Width="1.5*"/>
+                            <DataGridTextColumn Header="Copies" Binding="{Binding CopyCount}" IsReadOnly="True" Width="Auto"/>
+                            <DataGridTextColumn Header="Size Each" Binding="{Binding FileSize}" IsReadOnly="True" Width="Auto"/>
+                            <DataGridTextColumn Header="Extra Size" Binding="{Binding ReclaimableSize}" IsReadOnly="True" Width="Auto"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Reviewed Cleanup Manifest & Reversible Staging Card -->
+            <Border x:Name="BorderManifestPanel" Style="{StaticResource CardPanel}" Padding="16,14" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <Border DockPanel.Dock="Right" Background="{DynamicResource BgCardSubtle}" BorderBrush="{DynamicResource BorderCard}"
+                                BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Top">
+                            <TextBlock x:Name="TxtWorkflowState" Text="Idle" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </Border>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="CLEANUP MANIFEST &amp; QUARANTINE REVIEW" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,2"/>
+                            <TextBlock Text="Files are never modified or deleted automatically. Build a manifest to inspect exact paths and SHA-256 identities, confirm your review, then stage files reversibly to quarantine with journaled rollback."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <TextBlock x:Name="TxtManifestStatus" Text="Select verified, non-protected duplicate copies above and prepare a review manifest."
+                               FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10"
+                               AutomationProperties.LiveSetting="Polite"/>
+
+                    <DataGrid x:Name="GridManifestEntries" Visibility="Collapsed" AutoGenerateColumns="False"
+                              IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                              CanUserReorderColumns="False" HeadersVisibility="Column"
+                              GridLinesVisibility="Horizontal" SelectionMode="Single"
+                              Background="{DynamicResource BgCard}" RowBackground="{DynamicResource BgCard}"
+                              AlternatingRowBackground="{DynamicResource BgCardSubtle}"
+                              Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderCard}"
+                              BorderThickness="1" HorizontalGridLinesBrush="{DynamicResource BorderCard}"
+                              MaxHeight="220" Margin="0,0,0,10" AutomationProperties.Name="Cleanup manifest preview entries">
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="{DynamicResource BgCardSubtle}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderCard}"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="Padding" Value="10,7"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+                        <DataGrid.CellStyle>
+                            <Style TargetType="DataGridCell">
+                                <Setter Property="Padding" Value="10,6"/>
+                                <Setter Property="BorderThickness" Value="0"/>
+                            </Style>
+                        </DataGrid.CellStyle>
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Relative Path" Binding="{Binding RelativePath}" Width="2*"/>
+                            <DataGridTextColumn Header="Category" Binding="{Binding Category}" Width="Auto"/>
+                            <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="1.5*"/>
+                            <DataGridTextColumn Header="Size" Binding="{Binding SizeLabel}" Width="Auto"/>
+                            <DataGridTextColumn Header="SHA-256" Binding="{Binding HashPreview}" Width="Auto"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <CheckBox x:Name="ChkConfirmManifestReview"
+                              Content="I reviewed every manifest entry above and confirm these files may be staged reversibly (never permanently deleted)."
+                              FontSize="12" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,10"
+                              IsChecked="False" IsEnabled="False"
+                              Checked="ChkConfirmManifestReview_Changed" Unchecked="ChkConfirmManifestReview_Changed"
+                              AutomationProperties.Name="Confirm cleanup manifest review before approval"/>
+
+                    <WrapPanel Orientation="Horizontal">
+                        <Button x:Name="BtnBuildManifest" Content="Prepare review manifest" Style="{StaticResource SecondaryButton}"
+                                Padding="12,7" FontSize="12" Margin="0,0,8,4" IsEnabled="False"
+                                Click="BtnBuildManifest_Click"
+                                AutomationProperties.Name="Prepare unapproved cleanup manifest preview"/>
+                        <Button x:Name="BtnApproveManifest" Content="Approve manifest" Style="{StaticResource SecondaryButton}"
+                                Padding="12,7" FontSize="12" Margin="0,0,8,4" IsEnabled="False"
+                                Click="BtnApproveManifest_Click"
+                                AutomationProperties.Name="Approve reviewed cleanup manifest"/>
+                        <Button x:Name="BtnExecuteQuarantine" Content="Quarantine approved files" Style="{StaticResource PrimaryButton}"
+                                Padding="12,7" FontSize="12" Margin="0,0,8,4" IsEnabled="False"
+                                Click="BtnExecuteQuarantine_Click"
+                                AutomationProperties.Name="Move approved manifest files to quarantine"/>
+                        <Button x:Name="BtnRollback" Content="Restore / Rollback" Style="{StaticResource SecondaryButton}"
+                                Padding="12,7" FontSize="12" Margin="0,0,0,4" IsEnabled="False"
+                                Click="BtnRollback_Click"
+                                AutomationProperties.Name="Rollback quarantine journal and restore files"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="TxtJournalLocation" Text="" FontSize="11" Foreground="{DynamicResource TextMuted}"
+                               TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+
             <!-- Optional BYOK AI Advisor Card -->
             <Border x:Name="BorderAdvisorPanel" Style="{StaticResource CardPanel}" Padding="16,14">
                 <StackPanel>
