@@ -26,10 +26,10 @@ Run the same command to migrate an older installation. It replaces your WinGover
 
 Or download the exe directly:
 
-- **64-bit Windows 10 (1607+) / Windows 11:** **[WinGovernor.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe)** (~73 MB self-contained single file; no .NET runtime install needed) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe.sha256)
-- **32-bit Windows 10 (e.g., college-lab PCs):** **[WinGovernor-x86.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe)** (self-contained 32-bit build; live Windows 10 1607 / 22H2 x86 VM smoke verification is tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138)) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe.sha256)
+- **64-bit Windows 10 (1607+) / Windows 11:** **[WinGovernor.exe (v2.7.0)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor.exe)** (~73 MB self-contained single file; no .NET runtime install needed) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor.exe.sha256)
+- **32-bit Windows 10 (e.g., college-lab PCs):** **[WinGovernor-x86.exe (v2.7.0)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor-x86.exe)** (self-contained 32-bit build; live Windows 10 1607 / 22H2 x86 VM smoke verification is tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138)) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor-x86.exe.sha256)
 
-- Release notes: [v2.6.7](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.6.7)
+- Release notes: [v2.7.0](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.7.0)
 - **Runtime:** Self-contained **.NET 10 LTS** single-file builds (no separate .NET runtime required).
 - **Administrator requirement:** Elevation is required for memory purging, service control, registry tweaks, and managed installation. Standard-user read-only diagnostics live separately in `WinGovernor.Diagnostics`.
 - **Architecture & verification status:**
@@ -56,7 +56,7 @@ Releases are not Authenticode-signed yet (see [Code signing policy](#code-signin
 - **PowerShell `install.ps1` and in-app updates** download the `.sha256` file over HTTPS and verify the binary automatically before installing or updating, with no browser SmartScreen prompt.
 - **Manual `.exe` downloads** from a web browser carry a Mark-of-the-Web flag and trigger Windows Defender SmartScreen. Verify the SHA-256 digest **before** bypassing SmartScreen:
 
-1. Download both the executable and its `.sha256` checksum file from [GitHub Releases](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.6.7) ([`WinGovernor.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor.exe.sha256) for 64-bit, or [`WinGovernor-x86.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe.sha256) for 32-bit) into the same folder.
+1. Download both the executable and its `.sha256` checksum file from [GitHub Releases](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.7.0) ([`WinGovernor.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor.exe.sha256) for 64-bit, or [`WinGovernor-x86.exe.sha256`](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.7.0/WinGovernor-x86.exe.sha256) for 32-bit) into the same folder.
 2. Open PowerShell in that folder and compare the computed SHA-256 hash against the `.sha256` file:
 
 ```powershell
@@ -181,8 +181,8 @@ The **Settings** panel (`Ctrl+,`, gear icon in the title bar) consolidates runti
   - CI checks that body text in both palettes reaches WCAG 4.5:1 contrast.
 - **Power plans** are switched separately from boosts: Balanced, High Performance or Ultimate Performance in one click.
 
-### Upcoming in v2.7.0 (in development on `main`)
-These features are staged for the upcoming v2.7.0 Stable release (not yet shipped in v2.6.7):
+### New in v2.7.0
+Highlights included in WinGovernor v2.7.0:
 
 - **Startup Orchestration (`#139`):** Read-only startup inventory across Run keys, startup folders, scheduled tasks, and services with protection policies, review-gated actions, reversible snapshots, and on-demand dependency launching.
 - **Storage Cleaner (`#155`, `#157`, `#174`):** Extends the Storage tab (still read-only by default) with Python environment and duplicate build analyzers, reviewed cleanup manifest previews, user-confirmed quarantine with rollback/restore, and an optional off-by-default BYOK AI advisor.
@@ -229,11 +229,11 @@ dotnet publish WinGovernor.csproj -c Release -r win-x86 --self-contained true -p
 - **Stable:** set `<Version>` in `WinGovernor.csproj`, merge to `main`, then push the matching tag. Do not create the release by hand; the workflow does it and would fail if one exists.
 
 ```powershell
-git tag v2.6.7 origin/main
+git tag v2.7.0 origin/main
 ```
 
 ```powershell
-git push origin v2.6.7
+git push origin v2.7.0
 ```
 
 ### Read-only diagnostics CLI and MCP
@@ -315,7 +315,7 @@ WinGovernor/
 ├── App.xaml / App.xaml.cs        # Theme resources, startup, single instance, newest-build relaunch
 ├── MainWindow.xaml / .cs         # Shell: sidebar nav, status bar, toasts, hotkeys
 ├── app.manifest                  # requireAdministrator, PerMonitorV2 DPI
-├── WinGovernor.csproj            # net10.0-windows WPF, v2.6.7
+├── WinGovernor.csproj            # net10.0-windows WPF, v2.7.0
 ├── Assets/                       # App icon (ico/png), logo.svg, and logo-animated.svg
 ├── Controls/
 │   ├── SmoothScroll.cs           # Eased mouse-wheel scrolling
