@@ -218,6 +218,60 @@ public sealed class StartupOrchestrationUiTests : IDisposable
         Assert.True(File.Exists(snapshotPath));
     }
 
+    [Fact]
+    public void Startup_and_storage_templates_instantiate_without_xaml_parse_exception()
+    {
+        WpfTestHost.Run(() =>
+        {
+            ThemeService.Apply(AppTheme.Dark, persist: false);
+            var startupView = new StartupAndTweaksView(
+                new StartupManagerService(),
+                new SystemTweakService());
+            var inventory = StartupInventoryService.CreateDefault().CaptureReadOnlyInventory();
+            var ic = Assert.IsType<System.Windows.Controls.ItemsControl>(startupView.FindName("IcStartupEntries"));
+            var rows = inventory.Entries
+                .Take(20)
+                .Select(e => new StartupEntryRow(e, e.IsEligible ? StartupDecision.Undecided : StartupDecision.LeaveUnderWindowsControl))
+                .ToList();
+            if (rows.Count == 0)
+            {
+                rows.Add(new StartupEntryRow(MakeEligibleEntry("run:HKCU:App1", "App One"), StartupDecision.Undecided));
+                rows.Add(new StartupEntryRow(MakeProtectedEntry("svc:WinDefend", "Windows Defender"), StartupDecision.LeaveUnderWindowsControl));
+            }
+            ic.ItemsSource = rows;
+
+            var host = new System.Windows.Window
+            {
+                Left = -20000,
+                Top = -20000,
+                Width = 1000,
+                Height = 800,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                Content = startupView,
+            };
+            try
+            {
+                host.Show();
+                host.UpdateLayout();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    () => { },
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
+                var storageView = new StorageView();
+                host.Content = storageView;
+                host.UpdateLayout();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    () => { },
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            finally
+            {
+                host.Close();
+            }
+        });
+    }
+
     private sealed class InMemorySnapshotStore : IStartupSnapshotStore
     {
         private StartupOrchestrationSnapshot? _snapshot;

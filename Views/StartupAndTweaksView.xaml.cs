@@ -18,18 +18,20 @@ namespace WinGovernor.Views
 
     public sealed class StartupEntryRow : INotifyPropertyChanged
     {
-        public static readonly IReadOnlyList<StartupDecisionOption> EligibleOptions =
-        [
+        // Use List<T> (not C# 12 collection expressions): single-element <>z__ReadOnlySingleElementList<T>
+        // throws InvalidCastException inside WPF Selector.FindItemWithValue's non-generic IList.IndexOf(object).
+        public static readonly IReadOnlyList<StartupDecisionOption> EligibleOptions = new List<StartupDecisionOption>
+        {
             new(StartupDecision.Undecided, "Undecided"),
             new(StartupDecision.StartAutomatically, "Keep (Auto Start)"),
             new(StartupDecision.LeaveUnderWindowsControl, "Defer (Windows Control)"),
             new(StartupDecision.OnDemand, "On-Demand (Disable Auto)"),
-        ];
+        };
 
-        public static readonly IReadOnlyList<StartupDecisionOption> ProtectedOptions =
-        [
+        public static readonly IReadOnlyList<StartupDecisionOption> ProtectedOptions = new List<StartupDecisionOption>
+        {
             new(StartupDecision.LeaveUnderWindowsControl, "Protected (Windows Control)"),
-        ];
+        };
 
         private StartupDecision _decision;
 
