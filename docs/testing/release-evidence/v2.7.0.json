@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "version": "2.7.0",
+  "candidateCommitSha": "bb44671aa7881a8cc7b3437c16adb8f761d7f21e",
+  "artifacts": {
+    "win-x64": {
+      "filename": "WinGovernor.exe",
+      "sha256": "a3e9b093b5c5a5ee5f1cb3bb2db6a4e1e1b5b6fbcf9bb32fa45eb58dead70f0e"
+    },
+    "win-x86": {
+      "filename": "WinGovernor-x86.exe",
+      "sha256": "ccc276873e920dc1283990eb6e0bf83a2cc4f17cabe46aba6506703189f90d82"
+    }
+  },
+  "evidence": [
+    {
+      "environmentType": "vm",
+      "environmentId": "win11-x64-vm",
+      "architecture": "x64",
+      "osEdition": "Windows 11 Pro",
+      "osBuild": "26300.9457",
+      "artifactSha256": "a3e9b093b5c5a5ee5f1cb3bb2db6a4e1e1b5b6fbcf9bb32fa45eb58dead70f0e",
+      "testedAtUtc": "2026-12-31T17:39:51Z",
+      "scenarios": [
+        "clean-install-acl",
+        "quiet-uninstall",
+        "snapshot-restore-canary-cleared"
+      ],
+      "smokeChecks": {
+        "aclProtected": true,
+        "arpAndShortcutVerified": true,
+        "quietUninstallExitCode": 0,
+        "modalDialogDetected": false,
+        "retiredOriginalsPreserved": true,
+        "snapshotCanaryCleared": true,
+        "unexpectedPersistentChangeCount": 0,
+        "diagnosticsCli": "skipped_not_bundled",
+        "snapshotRestoreNote": "Baseline snapshot contained prior v2.6.7 HKCU prefs; restoring wingovernor-clean cleared ValidationCanary and returned install, Originals, pausedServices, and HKCU keys to clean empty state."
+      },
+      "status": "pass",
+      "recoveryVerified": true,
+      "noCrashOrDataLoss": true,
+      "issueRef": "#222"
+    },
+    {
+      "environmentType": "physical",
+      "environmentId": "win11-x64-laptop-26300",
+      "architecture": "x64",
+      "osEdition": "Windows 11 Home Single Language",
+      "osBuild": "26300.10251",
+      "artifactSha256": "a3e9b093b5c5a5ee5f1cb3bb2db6a4e1e1b5b6fbcf9bb32fa45eb58dead70f0e",
+      "testedAtUtc": "2026-12-31T17:26:27Z",
+      "scenarios": [
+        "portable-launch-smoke",
+        "startup-orchestration-scan",
+        "storage-readonly-gate",
+        "settings-view",
+        "theme-round-trip",
+        "recovery-diff-clean"
+      ],
+      "smokeChecks": {
+        "detectedVersion": "v2.7.0",
+        "startupEntriesScanned": 322,
+        "storageQuarantineDisabledByDefault": true,
+        "settingsViewOpened": true,
+        "themeRoundTripPassed": true,
+        "recoveryDiffExitCode": 0,
+        "crashLogGrowth": 0,
+        "diagnosticsCli": "skipped_not_bundled"
+      },
+      "status": "pass",
+      "recoveryVerified": true,
+      "noCrashOrDataLoss": true,
+      "issueRef": "#222"
+    }
+  ]
+}
