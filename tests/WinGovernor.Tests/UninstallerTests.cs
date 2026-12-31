@@ -106,4 +106,47 @@ public sealed class UninstallerTests : IDisposable
         using (Registry.CurrentUser.CreateSubKey($@"{_keyPath}\Originals")) { }
         Assert.True(Uninstaller.CanDeleteMachineAppKey(Registry.CurrentUser, _keyPath, pausedServiceCount: 0));
     }
+
+    [Fact]
+    public void WriteEntry_sets_all_required_programs_and_features_fields()
+    {
+        Uninstaller.WriteEntry(Registry.CurrentUser, _keyPath, Exe, new Version(2, 7, 0, 0));
+        using var key = Registry.CurrentUser.OpenSubKey(_keyPath)!;
+
+        Assert.Equal("WinGovernor", key.GetValue("DisplayName"));
+        Assert.Equal(Exe, key.GetValue("DisplayIcon"));
+        Assert.Equal("2.7.0", key.GetValue("DisplayVersion"));
+        Assert.Equal("Aaradhya Dev Tamrakar", key.GetValue("Publisher"));
+        Assert.Equal(_dir, key.GetValue("InstallLocation"));
+        Assert.Equal(4, key.GetValue("EstimatedSize"));
+        Assert.Equal($"\"{Exe}\" --uninstall", key.GetValue("UninstallString"));
+        Assert.Equal($"\"{Exe}\" --uninstall --quiet", key.GetValue("QuietUninstallString"));
+        Assert.Equal("https://aaradhyadt.github.io/WinGovernor/", key.GetValue("URLInfoAbout"));
+        Assert.Equal(1, key.GetValue("NoModify"));
+        Assert.Equal(1, key.GetValue("NoRepair"));
+        string? installDate = key.GetValue("InstallDate") as string;
+        Assert.NotNull(installDate);
+        Assert.Equal(8, installDate.Length);
+        Assert.All(installDate, c => Assert.True(char.IsDigit(c)));
+    }
+
+    [Fact]
+    public void Run_returns_exit_code_2_for_non_managed_executable_in_quiet_mode()
+    {
+        // The test runner is not located under Program Files\WinGovernor\WinGovernor.exe.
+        Assert.Equal(2, Uninstaller.Run(quiet: true));
+    }
+
+    [Fact]
+    public void CleanupCommand_uses_system_cmd_without_window()
+    {
+        ProcessStartInfo psi = Uninstaller.CleanupCommand(Exe, $@"HKCU\{_keyPath}");
+
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), psi.FileName);
+        Assert.Equal(Environment.SystemDirectory, psi.WorkingDirectory);
+        Assert.True(psi.CreateNoWindow);
+        Assert.False(psi.UseShellExecute);
+        Assert.Contains(Exe, psi.Arguments, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($@"HKCU\{_keyPath}", psi.Arguments, StringComparison.OrdinalIgnoreCase);
+    }
 }

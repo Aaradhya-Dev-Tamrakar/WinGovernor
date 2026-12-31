@@ -345,7 +345,31 @@ namespace WinGovernor
 
         private void OfferPinTip()
         {
-            if (IsVisible && PinTip.ShouldShow()) PinTipBar.Visibility = Visibility.Visible;
+            if (!IsVisible || !PinTip.ShouldShow()) return;
+
+            PinPromptDiagnostic diagnostic = PinTip.DiagnosePromptReadiness(ShellShortcuts.AppId);
+            bool canPin = PinTip.CanShowPinButton(diagnostic);
+            BtnPinNow.Visibility = canPin ? Visibility.Visible : Visibility.Collapsed;
+            BtnPinNow.IsEnabled = canPin;
+            if (!canPin && !diagnostic.CanRequestPrompt)
+                TxtPinTip.Text = PinTip.GetFallbackTipMessage(diagnostic);
+            PinTipBar.Visibility = Visibility.Visible;
+        }
+
+        private async void BtnPinNow_Click(object sender, RoutedEventArgs e)
+        {
+            BtnPinNow.IsEnabled = false;
+            bool pinned = await PinTip.RequestPinCurrentAppAsync(ShellShortcuts.AppId);
+            if (pinned)
+            {
+                PinTipBar.Visibility = Visibility.Collapsed;
+                ShowNotification("WinGovernor pinned to the taskbar.");
+                return;
+            }
+
+            BtnPinNow.Visibility = Visibility.Collapsed;
+            TxtPinTip.Text = "Right-click WinGovernor on the taskbar and choose Pin to taskbar for one-click access.";
+            ShowNotification("Automatic pin prompt unavailable. Right-click WinGovernor on the taskbar to pin.");
         }
 
         private void BtnPinTip_Click(object sender, RoutedEventArgs e) => PinTipBar.Visibility = Visibility.Collapsed;
