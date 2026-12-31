@@ -162,7 +162,8 @@ namespace WinGovernor
                 var frames = new StackTrace(cause, fNeedFileInfo: false).GetFrames()
                     .Select(frame => frame.GetMethod()).OfType<System.Reflection.MethodBase>()
                     .Take(8).Select(method => $"{method.DeclaringType?.FullName}.{method.Name}").ToList();
-                string line = $"{DateTimeOffset.UtcNow:O} {source} {cause.GetType().FullName} {cause.HResult:X8} {string.Join(" <- ", frames)}";
+                string innerSuffix = cause.InnerException != null ? $"({cause.InnerException.GetType().FullName})" : string.Empty;
+                string line = $"{DateTimeOffset.UtcNow:O} {source} {cause.GetType().FullName}{innerSuffix} {cause.HResult:X8} {string.Join(" <- ", frames)}";
                 string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinGovernor");
                 string path = Path.Combine(folder, "crash.log");
                 lock (CrashLogLock)
