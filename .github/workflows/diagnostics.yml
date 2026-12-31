@@ -48,8 +48,8 @@ jobs:
           - runner: ubuntu-24.04-arm
             rid: linux-arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
       - name: Test diagnostics
@@ -81,7 +81,7 @@ jobs:
           )
           export DIAGNOSTICS_EXE="$RUNNER_TEMP/smoke/WinGovernor.Diagnostics"
           python3 -m unittest discover -s tests -p test_diagnostics_cli.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: diagnostics-${{ matrix.rid }}
           path: ${{ runner.temp }}/assets/
@@ -94,8 +94,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
       - name: Build from source
@@ -115,7 +115,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: diagnostics-linux-*
           merge-multiple: true
