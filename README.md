@@ -30,8 +30,16 @@ Or download the exe directly:
 - **32-bit Windows 10 (e.g., college-lab PCs):** **[WinGovernor-x86.exe (v2.6.7)](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe)** (self-contained 32-bit build; live Windows 10 1607 / 22H2 x86 VM smoke verification is tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138)) · [SHA-256](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/download/v2.6.7/WinGovernor-x86.exe.sha256)
 
 - Release notes: [v2.6.7](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/releases/tag/v2.6.7)
-- **Requirements:** Windows 10 version 1607 (build 14393) or later, or Windows 11. Administrator approval is required for optimization, service control, and installation (standard-user diagnostics live separately in `WinGovernor.Diagnostics`).
-- See [verifying your download & Windows SmartScreen](#verifying-your-download--windows-smartscreen), the [privacy policy](PRIVACY.md), the [code signing policy](#code-signing-policy) and [how to uninstall](#uninstall).
+- **Runtime:** Self-contained **.NET 10 LTS** single-file builds (no separate .NET runtime required).
+- **Administrator requirement:** Elevation is required for memory purging, service control, registry tweaks, and managed installation. Standard-user read-only diagnostics live separately in `WinGovernor.Diagnostics`.
+- **Architecture & verification status:**
+
+| Download | Arch | Target OS | Current verification status |
+|---|---|---|---|
+| `WinGovernor.exe` | x64 | Windows 10 (1607+) / Windows 11 (64-bit) | Verified on Windows 11 (x64 VM & physical build 26300); Windows 10 22H2 (19045) x64 VM tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138) |
+| `WinGovernor-x86.exe` | x86 | Windows 10 (1607+) (32-bit, e.g., college labs) | Build published; Windows 10 1607 (14393) / 22H2 (19045) x86 VM smoke verification tracked in [#138](https://github.com/Aaradhya-Dev-Tamrakar/WinGovernor/issues/138) |
+
+- See [compatibility matrix](docs/testing/compatibility-matrix.md), [verifying your download & Windows SmartScreen](#verifying-your-download--windows-smartscreen), the [privacy policy](PRIVACY.md), the [code signing policy](#code-signing-policy) and [how to uninstall](#uninstall).
 
 **Self-installing releases (2.6.5 and later).** Double-click the downloaded `WinGovernor.exe`,
 accept the Windows elevation prompt, and choose **Install**. **Start with Windows**
@@ -69,9 +77,9 @@ To try new features early, choose **Join Insider** under **Settings** (`Ctrl+,`)
 - **If a nightly will not start:** open PowerShell as administrator and run the install command above. It puts the latest Stable version back. Then choose **Return to Stable** in the app, or it will offer the nightly again.
 
 ### Uninstall
-**2.6.3 and later:** open **Settings > Apps > Installed apps** (or **Programs and Features** in Control Panel), find WinGovernor and choose **Uninstall**. It offers to put back the Windows settings it changed, and asks whether to delete your preferences, logs and install ID. `install.ps1` registers the entry immediately on install (and WinGovernor refreshes it on launch).
+**2.6.3 and later:** open **Settings > Apps > Installed apps** (or **Programs and Features** / `appwiz.cpl` in Control Panel), find WinGovernor and choose **Uninstall**. It offers to put back the Windows settings it changed before deleting anything, closes the running app, restarts paused services, removes the startup task, shortcut, install folder, and uninstall entry, and **keeps your preferences, logs, and install ID unless you explicitly choose to delete them**. `install.ps1` registers the entry immediately on install (and WinGovernor refreshes it on launch).
 
-For unattended removal (keeps existing Windows tweaks and user data; exit codes `0` = success, `1` = error, `2` = not an installed copy):
+For unattended removal (`QuietUninstallString`; keeps existing Windows tweaks and user data; exit codes `0` = success, `1` = error, `2` = not an installed copy):
 
 ```powershell
 & "$env:ProgramFiles\WinGovernor\WinGovernor.exe" --uninstall --quiet
@@ -172,6 +180,13 @@ The **Settings** panel (`Ctrl+,`, gear icon in the title bar) consolidates runti
   - Light: canvas `#FAF9F5`, cards `#FFFFFF`, text `#141413`, accent `#9E4A2A`
   - CI checks that body text in both palettes reaches WCAG 4.5:1 contrast.
 - **Power plans** are switched separately from boosts: Balanced, High Performance or Ultimate Performance in one click.
+
+### Upcoming in v2.7.0 (in development on `main`)
+These features are staged for the upcoming v2.7.0 Stable release (not yet shipped in v2.6.7):
+
+- **Startup Orchestration (`#139`):** Read-only startup inventory across Run keys, startup folders, scheduled tasks, and services with protection policies, review-gated actions, reversible snapshots, and on-demand dependency launching.
+- **Storage Cleaner (`#155`, `#157`, `#174`):** Extends the Storage tab (still read-only by default) with Python environment and duplicate build analyzers, reviewed cleanup manifest previews, user-confirmed quarantine with rollback/restore, and an optional off-by-default BYOK AI advisor.
+- **Auto-Update & Architecture-Aware Routing (`#138`, `#183`, `#188`):** Hardened idle Stable updates on managed installs with architecture-matched `WinGovernor.exe` / `WinGovernor-x86.exe` selection, mandatory SHA-256 verification, and rollback-safe replacement.
 
 ### Privacy and feedback
 The **Feedback & Privacy** tab (`Ctrl+5`) has a form for bugs and ideas, with no account needed. If WinGovernor crashes, the form opens filled in the next time you open the window, and nothing is sent until you press **Send**. Otherwise WinGovernor shares nothing unless you opt in on first use. App names are a separate second choice. See [PRIVACY.md](PRIVACY.md) for exactly what is sent, and the same tab to change your choices or see the data waiting to be sent.
@@ -373,7 +388,7 @@ See the [contributor guide](CONTRIBUTING.md), [validation roadmap](ROADMAP.md), 
 
 ## Code signing policy
 
-Releases are not signed yet. On 2026-12-11, SignPath Foundation declined the application because the project does not yet have enough public adoption; WinGovernor will reapply once it does. Until then, every release ships a `WinGovernor.exe.sha256` checksum that `install.ps1` and the in-app updater verify before installing.
+Releases are not signed yet. On 2026-12-11, SignPath Foundation declined the application because the project does not yet have enough public adoption; WinGovernor will reapply once it does. Until then, every release ships a `.sha256` checksum that `install.ps1` and the in-app updater verify before installing. A deterministic `winget-pkgs` manifest generator is also ready in `scripts/generate_winget_manifest.py` (see [`packaging/winget/README.md`](packaging/winget/README.md)).
 
 To verify a manual download in PowerShell, follow [Verifying your download & Windows SmartScreen](#verifying-your-download--windows-smartscreen) or compare:
 
