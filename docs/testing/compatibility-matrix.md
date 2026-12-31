@@ -24,7 +24,7 @@ Generated from [`docs/testing/compatibility-matrix.json`](compatibility-matrix.j
 
 | Feature | Tracking | `win11-x64-vm` | `win11-x64-laptop-26300` | `win10-22h2-x64-vm` | `win10-x86-vm` |
 | --- | --- | --- | --- | --- | --- |
-| **Clean install and ACL protection** (`clean-install-acl`) | #141 | Pass (2.6.7) | Untested | Untested | Untested |
+| **Clean install and ACL protection** (`clean-install-acl`) | #141 | Pass (2.7.0) | Untested | Untested | Untested |
 | **Autostart task and sign-in** (`autostart-sign-in`) | #139 / #141 | Pass (2.6.7) | Untested | Untested | Untested |
 | **In-app update and rollback** (`update-rollback`) | #119 / #141 | Pass (2.6.6) | Untested | Untested | Untested |
 | **Quiet and interactive uninstall** (`uninstall-revert`) | #115 | Untested | Untested | Untested | Untested |
