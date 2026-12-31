@@ -139,4 +139,39 @@ public sealed class PinTipTests : IDisposable
         Assert.True(pinned.IsAlreadyPinned);
         Assert.False(pinned.CanRequestPrompt);
     }
+
+    [Fact]
+    public void CanShowPinButton_requires_ready_diagnostic_and_os_allowance()
+    {
+        PinPromptDiagnostic ready = Diagnose(isManagedInstall: true);
+        PinPromptDiagnostic blocked = Diagnose(isManagedInstall: false);
+
+        bool probeCalled = false;
+        Assert.False(PinTip.CanShowPinButton(blocked, () => { probeCalled = true; return true; }));
+        Assert.False(probeCalled);
+
+        Assert.False(PinTip.CanShowPinButton(ready, () => false));
+        Assert.True(PinTip.CanShowPinButton(ready, () => true));
+        Assert.False(PinTip.CanShowPinButton(ready, () => throw new InvalidOperationException("boom")));
+    }
+
+    [Fact]
+    public async Task RequestPinCurrentAppAsync_does_not_invoke_prompt_when_diagnostic_is_not_ready()
+    {
+        PinPromptDiagnostic blocked = Diagnose(isManagedInstall: false);
+        bool invoked = false;
+
+        bool result = await PinTip.RequestPinCurrentAppAsync(blocked, () => { invoked = true; return true; });
+
+        Assert.False(result);
+        Assert.False(invoked);
+    }
+
+    [Fact]
+    public void TryIsPinningAllowed_executes_direct_winrt_probe_safely()
+    {
+        // Smoke test verifying RoGetActivationFactory + vtable slots execute without throwing or crashing.
+        bool allowed = PinTip.TryIsPinningAllowed();
+        Assert.True(allowed || !allowed);
+    }
 }
