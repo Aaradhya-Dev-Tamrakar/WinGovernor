@@ -22,6 +22,8 @@ namespace WinGovernor.Services
     {
         private readonly RamOptimizerService _ramOptimizer;
         private readonly CpuOptimizerService? _cpuOptimizer;
+        private readonly PausedServices _pausedServices;
+        private readonly Action<BoostProfile>? _activationStepOverride;
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly object _servicesLock = new();
 
@@ -95,12 +97,12 @@ namespace WinGovernor.Services
             "XboxNetApiSvc"
         ];
 
-        // Idle background updater workers to terminate
-        private static readonly string[] BloatProcessNames =
+        // Idle background updater workers to terminate (SCM-managed services are paused via SCM, never force-killed)
+        internal static readonly string[] BloatProcessNames =
         [
             "AdobeUpdateService", "GoogleUpdate", "MicrosoftEdgeUpdate",
             "GameBarFTServer", "Cortana",
-            "KillerTray", "KillerNetworkService", "esrv", "esrv_svc", "SurSvc",
+            "KillerTray", "esrv",
             "AICO Parallax Wallpaper", "AICO AC2S", "GooglePlayGamesServices", "AcerDIAgent"
         ];
 
@@ -118,15 +120,44 @@ namespace WinGovernor.Services
             GameModeServices.Concat(WorkModeServices).Concat(StudyModeServices).Concat(CallModeServices).Concat(IdleModeServices)
                 .Distinct().ToList());
 
-        private readonly List<(int Pid, ProcessPriorityClass PreviousPriority)> _boostedCallProcesses = new();
+        private readonly List<(int Pid, long CreationTimeUtc, ProcessPriorityClass PreviousPriority)> _boostedCallProcesses = new();
 
         public event Action<BoostProfile>? OnProfileChanged;
         public event Action<string>? OnLogMessage;
 
         public TurboBoostService(RamOptimizerService ramOptimizer, CpuOptimizerService? cpuOptimizer = null)
+            : this(ramOptimizer, cpuOptimizer, PausedServices, null)
+        {
+        }
+
+        internal TurboBoostService(
+            RamOptimizerService ramOptimizer,
+            CpuOptimizerService? cpuOptimizer,
+            PausedServices pausedServices,
+            Action<BoostProfile>? activationStepOverride = null)
         {
             _ramOptimizer = ramOptimizer;
             _cpuOptimizer = cpuOptimizer;
+            _pausedServices = pausedServices;
+            _activationStepOverride = activationStepOverride;
+        }
+
+        internal static bool ShouldRestorePriority(long recordedCreationTimeUtc, long? currentCreationTimeUtc) =>
+            currentCreationTimeUtc.HasValue && currentCreationTimeUtc.Value == recordedCreationTimeUtc;
+
+        internal static bool TryRestoreProcessPriority(
+            int pid,
+            long recordedCreationTimeUtc,
+            ProcessPriorityClass previousPriority,
+            Func<int, long?> getCreationTimeUtc,
+            Action<int, ProcessPriorityClass> setPriority)
+        {
+            long? currentCreationTimeUtc = getCreationTimeUtc(pid);
+            if (!ShouldRestorePriority(recordedCreationTimeUtc, currentCreationTimeUtc))
+                return false;
+
+            setPriority(pid, previousPriority);
+            return true;
         }
 
         public async Task<bool> ActivateBoostAsync(BoostProfile profile)
@@ -153,6 +184,12 @@ namespace WinGovernor.Services
                 {
                 await Task.Run(() =>
                 {
+                    if (_activationStepOverride != null)
+                    {
+                        _activationStepOverride(profile);
+                        return;
+                    }
+
                     // 1. Suspend non-critical background services
                     string[] targetServices = profile switch
                     {
@@ -166,7 +203,7 @@ namespace WinGovernor.Services
 
                     foreach (var svcName in targetServices)
                     {
-                        if (PausedServices.Pause(svcName)) OnLogMessage?.Invoke($"Paused background service: {svcName}");
+                        if (_pausedServices.Pause(svcName)) OnLogMessage?.Invoke($"Paused background service: {svcName}");
                     }
 
                     // 2. Terminate idle background updater bloatware and distractions
@@ -223,13 +260,14 @@ namespace WinGovernor.Services
                                 {
                                     try
                                     {
+                                        long creationTimeUtc = p.StartTime.ToFileTimeUtc();
                                         var prev = p.PriorityClass;
                                         if (prev == ProcessPriorityClass.Normal || prev == ProcessPriorityClass.BelowNormal)
                                         {
                                             p.PriorityClass = ProcessPriorityClass.AboveNormal;
                                             lock (_servicesLock)
                                             {
-                                                _boostedCallProcesses.Add((p.Id, prev));
+                                                _boostedCallProcesses.Add((p.Id, creationTimeUtc, prev));
                                             }
                                             boostedCount++;
                                         }
@@ -273,6 +311,14 @@ namespace WinGovernor.Services
                 }
                 catch (Exception ex)
                 {
+                    // Roll back any partially applied services or priority changes so ActiveProfile never gets stuck.
+                    try
+                    {
+                        await Task.Run(RollbackActivationState);
+                    }
+                    catch { }
+                    ActiveProfile = BoostProfile.None;
+                    OnProfileChanged?.Invoke(BoostProfile.None);
                     TelemetryService.Current.Track("boost", new() { ["profile"] = profile.ToString(), ["ok"] = false, ["error"] = ex.GetType().Name });
                     throw;
                 }
@@ -300,41 +346,52 @@ namespace WinGovernor.Services
             }
         }
 
+        private void RollbackActivationState()
+        {
+            List<(int Pid, long CreationTimeUtc, ProcessPriorityClass PreviousPriority)> procsToRestore;
+            lock (_servicesLock)
+            {
+                procsToRestore = new List<(int, long, ProcessPriorityClass)>(_boostedCallProcesses);
+                _boostedCallProcesses.Clear();
+            }
+
+            // 1. Restore services
+            foreach (var svcName in _pausedServices.RestoreAll())
+            {
+                OnLogMessage?.Invoke($"Restored service: {svcName}");
+            }
+
+            // 2. Restore call process priorities only if PID still belongs to the same process instance
+            foreach (var (pid, recordedCreationTimeUtc, prevPriority) in procsToRestore)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    if (!p.HasExited)
+                    {
+                        TryRestoreProcessPriority(
+                            pid,
+                            recordedCreationTimeUtc,
+                            prevPriority,
+                            _ =>
+                            {
+                                try { return p.StartTime.ToFileTimeUtc(); }
+                                catch { return null; }
+                            },
+                            (_, priority) => p.PriorityClass = priority);
+                    }
+                }
+                catch { }
+            }
+        }
+
         private async Task<bool> InternalDeactivateBoostAsync()
         {
             if (ActiveProfile == BoostProfile.None) return true;
 
             OnLogMessage?.Invoke("Restoring standard system configuration...");
 
-            await Task.Run(() =>
-            {
-                List<(int Pid, ProcessPriorityClass PreviousPriority)> procsToRestore;
-                lock (_servicesLock)
-                {
-                    procsToRestore = new List<(int, ProcessPriorityClass)>(_boostedCallProcesses);
-                    _boostedCallProcesses.Clear();
-                }
-
-                // 1. Restore services
-                foreach (var svcName in PausedServices.RestoreAll())
-                {
-                    OnLogMessage?.Invoke($"Restored service: {svcName}");
-                }
-
-                // 2. Restore call process priorities
-                foreach (var (pid, prevPriority) in procsToRestore)
-                {
-                    try
-                    {
-                        using var p = Process.GetProcessById(pid);
-                        if (!p.HasExited)
-                        {
-                            p.PriorityClass = prevPriority;
-                        }
-                    }
-                    catch { }
-                }
-            });
+            await Task.Run(RollbackActivationState);
 
             ActiveProfile = BoostProfile.None;
             OnProfileChanged?.Invoke(BoostProfile.None);

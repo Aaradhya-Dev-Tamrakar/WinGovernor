@@ -18,13 +18,21 @@ namespace WinGovernor.Services
         internal const long DefaultMaxLogBytes = 2 * 1024 * 1024;
         internal const int MaxRetainedLinesOnRotate = MaxCachedRecords;
         private readonly ConcurrentDictionary<int, HungProcessRecord> _activeHangs = new();
+        private readonly ConcurrentDictionary<int, long> _activeHangStartTicks = new();
+        private readonly ConcurrentDictionary<int, ulong> _activeHangCreationFileTimes = new();
         private readonly List<HungProcessRecord> _cachedRecords = new();
         private readonly Timer _watchTimer;
         private readonly object _fileLock = new();
+        private readonly object _disposeGate = new();
+        private readonly ManualResetEventSlim _scanIdle = new(initialState: true);
+        private int _scanThreadId;
         private bool _disposed;
         private int _scanning;
         private HashSet<int> _seenHungLastScan = new();
         private readonly ConcurrentDictionary<int, byte> _killing = new(); // PIDs mid-kill: scans must not reopen them
+
+        private bool IsDisposed => Volatile.Read(ref _disposed);
+        internal bool IsDisposedForTest => IsDisposed;
 
         // Auto-kill settings
         private bool? _autoKillEnabled;
@@ -250,12 +258,35 @@ namespace WinGovernor.Services
             }
         }
 
+        private bool TryEnterScan()
+        {
+            lock (_disposeGate)
+            {
+                if (_disposed) return false;
+                if (Interlocked.Exchange(ref _scanning, 1) == 1) return false;
+                Volatile.Write(ref _scanThreadId, Environment.CurrentManagedThreadId);
+                _scanIdle.Reset();
+                return true;
+            }
+        }
+
+        private void ExitScan()
+        {
+            lock (_disposeGate)
+            {
+                Volatile.Write(ref _scanThreadId, 0);
+                Volatile.Write(ref _scanning, 0);
+                _scanIdle.Set();
+            }
+        }
+
         private void ScanCallback(object? state)
         {
             // System.Threading.Timer callbacks overlap if a scan runs long; skip instead of racing.
-            if (Interlocked.Exchange(ref _scanning, 1) == 1) return;
+            if (!TryEnterScan()) return;
             try
             {
+                if (IsDisposed) return;
                 Scan();
             }
             catch
@@ -264,8 +295,31 @@ namespace WinGovernor.Services
             }
             finally
             {
-                Volatile.Write(ref _scanning, 0);
+                ExitScan();
             }
+        }
+
+        internal bool RunScanWithFenceForTest(Action scanAction)
+        {
+            if (!TryEnterScan()) return false;
+            try
+            {
+                if (IsDisposed) return false;
+                scanAction();
+                return true;
+            }
+            finally
+            {
+                ExitScan();
+            }
+        }
+
+        internal void TriggerScanCallbackForTest() => ScanCallback(null);
+
+        internal static double CalculateElapsedSeconds(long startTimestamp, long endTimestamp)
+        {
+            if (endTimestamp <= startTimestamp) return 0.0;
+            return Stopwatch.GetElapsedTime(startTimestamp, endTimestamp).TotalSeconds;
         }
 
         /// <summary>
@@ -300,17 +354,28 @@ namespace WinGovernor.Services
         private static extern bool GetProcessTimes(IntPtr hProcess, out NativeMethods.FILETIME creationTime,
             out NativeMethods.FILETIME exitTime, out NativeMethods.FILETIME kernelTime, out NativeMethods.FILETIME userTime);
 
-        private static DateTime? TryGetStartTimeNative(int pid)
+        internal static ulong? TryGetCreationFileTimeUtc(int pid)
         {
             IntPtr hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
             if (hProc == IntPtr.Zero) return null;
             try
             {
                 if (!GetProcessTimes(hProc, out var creationTime, out _, out _, out _)) return null;
-                return DateTime.FromFileTime((long)creationTime.ToUlong());
+                return creationTime.ToUlong();
             }
             catch { return null; }
             finally { NativeMethods.CloseHandle(hProc); }
+        }
+
+        private static DateTime? TryGetStartTimeNative(int pid)
+        {
+            var creationFileTime = TryGetCreationFileTimeUtc(pid);
+            if (!creationFileTime.HasValue) return null;
+            try
+            {
+                return DateTime.FromFileTimeUtc((long)creationFileTime.Value);
+            }
+            catch { return null; }
         }
 
         internal static DateTime? TryGetStartTime(int pid)
@@ -326,10 +391,27 @@ namespace WinGovernor.Services
             }
         }
 
-        internal static bool IsMatchingProcessStart(DateTime? recordedStartTime, DateTime? currentStartTime) =>
-            recordedStartTime != null && currentStartTime != null && recordedStartTime == currentStartTime;
+        internal static ulong? ToUtcFileTime(DateTime? value)
+        {
+            if (value == null) return null;
+            try
+            {
+                long fileTime = value.Value.ToFileTimeUtc();
+                return fileTime >= 0 ? (ulong)fileTime : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
-        /// <summary>True if the process in the record is still running (same PID and start time). Fails closed when start time is unknown.</summary>
+        internal static bool IsMatchingCreationFileTime(ulong? recordedFileTimeUtc, ulong? currentFileTimeUtc) =>
+            recordedFileTimeUtc.HasValue && currentFileTimeUtc.HasValue && recordedFileTimeUtc.Value == currentFileTimeUtc.Value;
+
+        internal static bool IsMatchingProcessStart(DateTime? recordedStartTime, DateTime? currentStartTime) =>
+            IsMatchingCreationFileTime(ToUtcFileTime(recordedStartTime), ToUtcFileTime(currentStartTime));
+
+        /// <summary>True if the process in the record is still running (same PID and UTC start time). Fails closed when start time is unknown.</summary>
         internal static bool IsSameProcessAlive(HungProcessRecord record, Func<int, DateTime?>? startTimeLookup = null)
         {
             if (record.ProcessStartTime == null) return false;
@@ -346,6 +428,7 @@ namespace WinGovernor.Services
 
             foreach (int pid in currentlyHungPids)
             {
+                if (IsDisposed) return;
                 try
                 {
                     if (_killing.ContainsKey(pid)) continue;
@@ -353,11 +436,15 @@ namespace WinGovernor.Services
                     // Already tracking this hang episode?
                     if (_activeHangs.TryGetValue(pid, out var existing))
                     {
-                        existing.HangDurationSeconds = (DateTime.Now - existing.Timestamp).TotalSeconds;
+                        existing.HangDurationSeconds = _activeHangStartTicks.TryGetValue(pid, out long startTicks)
+                            ? CalculateElapsedSeconds(startTicks, Stopwatch.GetTimestamp())
+                            : Math.Max(0.0, (DateTime.Now - existing.Timestamp).TotalSeconds);
                         continue;
                     }
 
                     // --- New hang detected! Build the forensic record ---
+                    long detectedTicks = Stopwatch.GetTimestamp();
+                    ulong? creationFileTimeUtc = TryGetCreationFileTimeUtc(pid);
                     string procName = $"PID {pid}";
                     string filePath = string.Empty;
                     string description = procName;
@@ -365,12 +452,20 @@ namespace WinGovernor.Services
                     double cpuPercent = 0;
                     DateTime? startTime = null;
 
+                    if (creationFileTimeUtc is ulong ft)
+                    {
+                        try { startTime = DateTime.FromFileTimeUtc((long)ft); } catch { }
+                    }
+
                     try
                     {
                         using var p = Process.GetProcessById(pid);
                         procName = p.ProcessName;
                         description = procName;
-                        try { startTime = p.StartTime; } catch { startTime = TryGetStartTimeNative(pid); }
+                        if (startTime == null)
+                        {
+                            try { startTime = p.StartTime.ToUniversalTime(); } catch { startTime = TryGetStartTimeNative(pid); }
+                        }
 
                         try { workingSetMB = p.WorkingSet64 / (1024.0 * 1024.0); } catch { }
                         try
@@ -378,9 +473,13 @@ namespace WinGovernor.Services
                             DateTime? cpuStart = startTime ?? TryGetStartTimeNative(pid);
                             if (cpuStart is { } st)
                             {
-                                cpuPercent = Math.Round(p.TotalProcessorTime.TotalMilliseconds /
-                                    (Environment.ProcessorCount * (DateTime.Now - st).TotalMilliseconds) * 100.0, 1);
-                                if (double.IsNaN(cpuPercent) || double.IsInfinity(cpuPercent)) cpuPercent = 0;
+                                double elapsedMs = (DateTime.UtcNow - st.ToUniversalTime()).TotalMilliseconds;
+                                if (elapsedMs > 0)
+                                {
+                                    cpuPercent = Math.Round(p.TotalProcessorTime.TotalMilliseconds /
+                                        (Environment.ProcessorCount * elapsedMs) * 100.0, 1);
+                                    if (double.IsNaN(cpuPercent) || double.IsInfinity(cpuPercent)) cpuPercent = 0;
+                                }
                             }
                         }
                         catch { }
@@ -432,9 +531,13 @@ namespace WinGovernor.Services
                         Recovered = false
                     };
 
+                    if (IsDisposed) return;
+                    _activeHangStartTicks[pid] = detectedTicks;
+                    if (creationFileTimeUtc is ulong recordedFt)
+                        _activeHangCreationFileTimes[pid] = recordedFt;
                     _activeHangs[pid] = record;
                     AppendRecord(record);
-                    OnHungDetected?.Invoke(record);
+                    if (!IsDisposed) OnHungDetected?.Invoke(record);
                 }
                 catch
                 {
@@ -445,6 +548,7 @@ namespace WinGovernor.Services
             // --- Check for recoveries: previously hung PIDs that are now responding ---
             foreach (var kvp in _activeHangs.ToArray())
             {
+                if (IsDisposed) return;
                 int pid = kvp.Key;
                 if (currentlyHungPids.Contains(pid))
                     continue; // Still hung
@@ -452,23 +556,30 @@ namespace WinGovernor.Services
                 // Process is either responding again or has exited
                 if (_activeHangs.TryRemove(pid, out var endedRecord))
                 {
-                    bool alive = IsSameProcessAlive(endedRecord);
+                    bool hasStartTicks = _activeHangStartTicks.TryRemove(pid, out long startTicks);
+                    bool hasCreationFt = _activeHangCreationFileTimes.TryRemove(pid, out ulong recordedCreationFt);
+                    bool alive = hasCreationFt
+                        ? IsMatchingCreationFileTime(recordedCreationFt, TryGetCreationFileTimeUtc(pid))
+                        : IsSameProcessAlive(endedRecord);
                     endedRecord.Recovered = alive;
                     endedRecord.Exited = !alive;
                     endedRecord.RecoveredAt = DateTime.Now;
-                    endedRecord.HangDurationSeconds =
-                        (endedRecord.RecoveredAt.Value - endedRecord.Timestamp).TotalSeconds;
+                    endedRecord.HangDurationSeconds = hasStartTicks
+                        ? CalculateElapsedSeconds(startTicks, Stopwatch.GetTimestamp())
+                        : Math.Max(0.0, (endedRecord.RecoveredAt.Value - endedRecord.Timestamp).TotalSeconds);
 
+                    if (IsDisposed) return;
                     AppendRecord(endedRecord);
-                    if (alive) OnHungRecovered?.Invoke(endedRecord);
+                    if (alive && !IsDisposed) OnHungRecovered?.Invoke(endedRecord);
                 }
             }
 
             // --- Auto-kill: terminate processes that have been hung longer than the timeout ---
-            if (AutoKillEnabled)
+            if (AutoKillEnabled && !IsDisposed)
             {
                 foreach (var kvp in _activeHangs.ToArray())
                 {
+                    if (IsDisposed) return;
                     if (!kvp.Value.KillFailed && kvp.Value.HangDurationSeconds >= AutoKillTimeoutSeconds)
                     {
                         KillHungProcess(kvp.Key, isAutoKill: true);
@@ -491,11 +602,13 @@ namespace WinGovernor.Services
                 return false;
             }
 
+            bool hasStartTicks = _activeHangStartTicks.TryRemove(pid, out long startTicks);
+            bool hasCreationFt = _activeHangCreationFileTimes.TryRemove(pid, out ulong recordedCreationFt);
             _killing[pid] = 0;
             bool killed = false, reopen = false;
             try
             {
-                if (record.ProcessStartTime == null)
+                if (!hasCreationFt && record.ProcessStartTime == null)
                 {
                     Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: missing recorded start time");
                     return false; // finally: closed as exited
@@ -503,14 +616,26 @@ namespace WinGovernor.Services
 
                 using var proc = Process.GetProcessById(pid);
 
-                DateTime? currentStartTime;
-                try { currentStartTime = proc.StartTime; }
-                catch { currentStartTime = TryGetStartTimeNative(pid); }
-
-                if (!IsMatchingProcessStart(record.ProcessStartTime, currentStartTime))
+                if (hasCreationFt)
                 {
-                    Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: PID now belongs to another process or start time unavailable");
-                    return false; // finally: closed as exited
+                    ulong? currentCreationFt = TryGetCreationFileTimeUtc(pid);
+                    if (!IsMatchingCreationFileTime(recordedCreationFt, currentCreationFt))
+                    {
+                        Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: PID now belongs to another process or start time unavailable");
+                        return false; // finally: closed as exited
+                    }
+                }
+                else
+                {
+                    DateTime? currentStartTime;
+                    try { currentStartTime = proc.StartTime; }
+                    catch { currentStartTime = TryGetStartTimeNative(pid); }
+
+                    if (!IsMatchingProcessStart(record.ProcessStartTime, currentStartTime))
+                    {
+                        Debug.WriteLine($"[HungWatchdog] Refused kill of PID {pid}: PID now belongs to another process or start time unavailable");
+                        return false; // finally: closed as exited
+                    }
                 }
 
                 if (SystemProcessAllowlist.IsProtected(proc.ProcessName, includeExplorer: true))
@@ -558,7 +683,11 @@ namespace WinGovernor.Services
                 _killing.TryRemove(pid, out _);
                 if (reopen)
                 {
-                    _activeHangs.TryAdd(pid, record);
+                    if (_activeHangs.TryAdd(pid, record))
+                    {
+                        if (hasStartTicks) _activeHangStartTicks.TryAdd(pid, startTicks);
+                        if (hasCreationFt) _activeHangCreationFileTimes.TryAdd(pid, recordedCreationFt);
+                    }
                 }
                 else
                 {
@@ -566,9 +695,14 @@ namespace WinGovernor.Services
                     record.Exited = !killed;
                     record.Recovered = false;
                     record.RecoveredAt = DateTime.Now;
-                    record.HangDurationSeconds = (DateTime.Now - record.Timestamp).TotalSeconds;
-                    AppendRecord(record);
-                    if (killed) OnHungKilled?.Invoke(record);
+                    record.HangDurationSeconds = hasStartTicks
+                        ? CalculateElapsedSeconds(startTicks, Stopwatch.GetTimestamp())
+                        : Math.Max(0.0, (record.RecoveredAt.Value - record.Timestamp).TotalSeconds);
+                    if (!IsDisposed)
+                    {
+                        AppendRecord(record);
+                        if (killed && !IsDisposed) OnHungKilled?.Invoke(record);
+                    }
                 }
             }
         }
@@ -589,6 +723,7 @@ namespace WinGovernor.Services
 
         private void AppendRecord(HungProcessRecord record)
         {
+            if (IsDisposed) return;
             try
             {
                 string json = JsonSerializer.Serialize(record,
@@ -596,6 +731,7 @@ namespace WinGovernor.Services
 
                 lock (_fileLock)
                 {
+                    if (IsDisposed) return;
                     // An episode's end re-appends the same object: one cache entry per episode.
                     if (!_cachedRecords.Contains(record)) _cachedRecords.Add(record);
                     if (_cachedRecords.Count > MaxCachedRecords)
@@ -611,6 +747,8 @@ namespace WinGovernor.Services
                 // Don't crash if we can't write
             }
         }
+
+        internal void AppendRecordForTest(HungProcessRecord record) => AppendRecord(record);
 
         /// <summary>
         /// Returns all records from the log file (cached in memory for high speed).
@@ -733,10 +871,18 @@ namespace WinGovernor.Services
 
         public void Dispose()
         {
-            if (!_disposed)
+            bool reentrantOnScanThread;
+            lock (_disposeGate)
             {
-                _disposed = true;
+                if (_disposed) return;
+                Volatile.Write(ref _disposed, true);
                 _watchTimer.Dispose();
+                reentrantOnScanThread = Volatile.Read(ref _scanThreadId) == Environment.CurrentManagedThreadId;
+            }
+
+            if (!reentrantOnScanThread)
+            {
+                _scanIdle.Wait();
             }
         }
     }

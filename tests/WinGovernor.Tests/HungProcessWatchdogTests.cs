@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using WinGovernor.Models;
 using WinGovernor.Native;
 using WinGovernor.Services;
@@ -70,6 +72,91 @@ public sealed class HungProcessWatchdogTests : IDisposable
         var observed = HungProcessWatchdogService.TryGetStartTime(current.Id);
         Assert.NotNull(observed);
         Assert.Equal(current.StartTime, observed.Value);
+    }
+
+    [Fact]
+    public void IsMatchingProcessStart_compares_utc_filetime_across_local_and_utc_kinds()
+    {
+        var utc = new DateTime(2026, 6, 15, 10, 30, 0, DateTimeKind.Utc);
+        var local = utc.ToLocalTime();
+
+        Assert.True(HungProcessWatchdogService.IsMatchingProcessStart(utc, local));
+        Assert.True(HungProcessWatchdogService.IsMatchingProcessStart(local, utc));
+        Assert.False(HungProcessWatchdogService.IsMatchingProcessStart(utc, local.AddSeconds(1)));
+
+        ulong ft = (ulong)utc.ToFileTimeUtc();
+        Assert.True(HungProcessWatchdogService.IsMatchingCreationFileTime(ft, ft));
+        Assert.False(HungProcessWatchdogService.IsMatchingCreationFileTime(ft, ft + 1));
+        Assert.False(HungProcessWatchdogService.IsMatchingCreationFileTime(null, ft));
+        Assert.False(HungProcessWatchdogService.IsMatchingCreationFileTime(ft, null));
+
+        using var current = Process.GetCurrentProcess();
+        ulong? observedFt = HungProcessWatchdogService.TryGetCreationFileTimeUtc(current.Id);
+        Assert.NotNull(observedFt);
+        Assert.Equal((ulong)current.StartTime.ToFileTimeUtc(), observedFt!.Value);
+    }
+
+    [Fact]
+    public void CalculateElapsedSeconds_is_monotonic_and_clamps_backward_deltas()
+    {
+        long start = Stopwatch.GetTimestamp();
+        long later = start + Stopwatch.Frequency * 2;
+        long earlier = start - Stopwatch.Frequency;
+
+        Assert.Equal(0.0, HungProcessWatchdogService.CalculateElapsedSeconds(start, start));
+        Assert.Equal(0.0, HungProcessWatchdogService.CalculateElapsedSeconds(start, earlier));
+        Assert.Equal(2.0, HungProcessWatchdogService.CalculateElapsedSeconds(start, later), precision: 3);
+    }
+
+    [Fact]
+    public async Task Dispose_waits_for_inflight_scan_and_suppresses_post_dispose_writes_and_callbacks()
+    {
+        using var scanStarted = new ManualResetEventSlim(false);
+        using var allowScanExit = new ManualResetEventSlim(false);
+        bool scanFinished = false;
+        int recordCountBefore = 0;
+
+        var watchdog = new HungProcessWatchdogService();
+        recordCountBefore = watchdog.GetAllRecords().Count;
+
+        var scanTask = Task.Run(() => watchdog.RunScanWithFenceForTest(() =>
+        {
+            scanStarted.Set();
+            allowScanExit.Wait(TimeSpan.FromSeconds(5));
+            Thread.Sleep(25);
+            scanFinished = true;
+        }));
+
+        Assert.True(scanStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        var disposeTask = Task.Run(() => watchdog.Dispose());
+        await Task.Delay(30);
+        Assert.False(disposeTask.IsCompleted);
+
+        allowScanExit.Set();
+        await Task.WhenAll(scanTask, disposeTask);
+
+        Assert.True(scanFinished);
+        Assert.True(watchdog.IsDisposedForTest);
+        Assert.False(watchdog.RunScanWithFenceForTest(() => throw new InvalidOperationException("must not run")));
+
+        watchdog.TriggerScanCallbackForTest();
+        watchdog.AppendRecordForTest(new HungProcessRecord
+        {
+            PID = 999999,
+            ProcessName = "PostDisposeTest",
+            Timestamp = DateTime.Now
+        });
+        Assert.Equal(recordCountBefore, watchdog.GetAllRecords().Count);
+    }
+
+    [Fact]
+    public void Dispose_from_scan_thread_does_not_deadlock()
+    {
+        var watchdog = new HungProcessWatchdogService();
+        bool entered = watchdog.RunScanWithFenceForTest(() => watchdog.Dispose());
+        Assert.True(entered);
+        Assert.True(watchdog.IsDisposedForTest);
     }
 
     [Fact]

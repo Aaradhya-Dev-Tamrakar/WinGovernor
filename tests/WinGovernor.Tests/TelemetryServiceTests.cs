@@ -1,6 +1,8 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Net.Http;
 using Microsoft.Win32;
+using WinGovernor.Native;
 using WinGovernor.Services;
 
 namespace WinGovernor.Tests;
@@ -99,6 +101,55 @@ public sealed class TelemetryServiceTests : IDisposable
         var keys = doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray();
         string[] allowed = ["appVersion", "cpu", "edition", "gpu", "language", "maker", "model", "ramGB", "t", "threads", "ts", "windows", "wifi"];
         Assert.Equal(allowed.Order().ToArray(), keys);
+    }
+
+    [Fact]
+    public void DeviceProfile_Collect_reads_memory_without_constructing_RamOptimizerService()
+    {
+        var method = typeof(DeviceProfile).GetMethod(nameof(DeviceProfile.Collect), BindingFlags.Public | BindingFlags.Static);
+        Assert.NotNull(method);
+        byte[] il = method!.GetMethodBody()!.GetILAsByteArray()!;
+
+        bool referencesMemoryStatusReader = false;
+        bool referencesRamOptimizer = false;
+        var module = method.Module;
+
+        for (int i = 0; i < il.Length; i++)
+        {
+            byte opcode = il[i];
+            int tokenOffset = -1;
+            if (opcode == 0x28 || opcode == 0x6F || opcode == 0x73) // call, callvirt, newobj
+            {
+                tokenOffset = i + 1;
+                i += 4;
+            }
+            else if (opcode == 0xFE && i + 1 < il.Length)
+            {
+                i++;
+                continue;
+            }
+
+            if (tokenOffset >= 0 && tokenOffset + 4 <= il.Length)
+            {
+                int token = BitConverter.ToInt32(il, tokenOffset);
+                try
+                {
+                    var target = module.ResolveMethod(token);
+                    if (target?.DeclaringType == typeof(RamOptimizerService))
+                        referencesRamOptimizer = true;
+                    if (target?.DeclaringType == typeof(MemoryStatusReader) && target.Name == nameof(MemoryStatusReader.Read))
+                        referencesMemoryStatusReader = true;
+                }
+                catch { }
+            }
+        }
+
+        Assert.False(referencesRamOptimizer);
+        Assert.True(referencesMemoryStatusReader);
+
+        var profile = DeviceProfile.Collect();
+        double expectedGb = Math.Round(MemoryStatusReader.Read().TotalPhysicalGB);
+        Assert.Equal(expectedGb, Convert.ToDouble(profile["ramGB"]));
     }
 
     [Fact]

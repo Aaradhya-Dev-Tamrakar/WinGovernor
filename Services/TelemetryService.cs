@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
+using WinGovernor.Native;
 
 namespace WinGovernor.Services
 {
@@ -373,7 +374,7 @@ namespace WinGovernor.Services
             {
                 ["cpu"] = Read(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")?.Trim(),
                 ["threads"] = Environment.ProcessorCount,
-                ["ramGB"] = Math.Round(new RamOptimizerService().GetMemoryMetrics().TotalPhysicalGB),
+                ["ramGB"] = Math.Round(MemoryStatusReader.Read().TotalPhysicalGB),
                 ["gpu"] = FirstDriverDesc(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", null),
                 ["wifi"] = FirstDriverDesc(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}", "MIMOPowerSaveMode"),
                 ["maker"] = Read(@"HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer"),

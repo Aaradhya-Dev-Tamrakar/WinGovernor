@@ -135,7 +135,7 @@ The updater and bloat agents it ends include `AdobeUpdateService`, `GoogleUpdate
 ### 3. CPU cooldown and hog tamer
 - Shows CPU load live, with a status badge for the current threshold.
 - Finds the top background CPU users. Foreground apps and protected OS processes are never touched.
-- **Auto-tamer**, on by default, puts hogs in EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) at Idle priority. A single background app counts as a hog at about 2.5 CPU threads (never below 12% of the whole CPU), or any background app once total load reaches 75%.
+- **Auto-tamer**, off by default, puts hogs in EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) at Idle priority. A single background app counts as a hog at about 2.5 CPU threads (never below 12% of the whole CPU), or any background app once total load reaches 75%.
 
 ### 4. Startup and registry tweaks
 - **Auto-start.** Install WinGovernor in Program Files before enabling **Start with Windows**. The scheduled task starts it at logon with highest privileges, hidden in the tray, and runs on battery. Look for `WinGovernor_Autostart` in Task Scheduler (because it uses Task Scheduler for elevation, it does not appear in Task Manager's **Startup apps** list).

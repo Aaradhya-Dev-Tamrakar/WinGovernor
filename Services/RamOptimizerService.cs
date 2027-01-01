@@ -24,6 +24,9 @@ namespace WinGovernor.Services
         }
 
         private readonly object _timerLock = new();
+        private readonly object _settingsLock = new();
+        private readonly Microsoft.Win32.RegistryKey _registryRoot;
+        private readonly string _registryPath;
         private Timer? _watchdogTimer;
         private bool _disposed;
         private bool? _autoCleanEnabled;
@@ -31,30 +34,43 @@ namespace WinGovernor.Services
         {
             get
             {
-                if (!_autoCleanEnabled.HasValue)
+                lock (_settingsLock)
                 {
-                    try
+                    if (!_autoCleanEnabled.HasValue)
                     {
-                        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\WinGovernor");
-                        var val = key?.GetValue("AutoCleanEnabled");
-                        _autoCleanEnabled = val is int i ? (i != 0) : true;
+                        _autoCleanEnabled = ReadAutoCleanEnabled(() =>
+                        {
+                            using var key = _registryRoot.OpenSubKey(_registryPath);
+                            return key?.GetValue("AutoCleanEnabled");
+                        });
                     }
-                    catch
-                    {
-                        _autoCleanEnabled = true;
-                    }
+                    return _autoCleanEnabled.Value;
                 }
-                return _autoCleanEnabled.Value;
             }
             set
             {
-                _autoCleanEnabled = value;
-                try
+                lock (_settingsLock)
                 {
-                    using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\WinGovernor");
-                    key?.SetValue("AutoCleanEnabled", value ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    _autoCleanEnabled = value;
+                    try
+                    {
+                        using var key = _registryRoot.CreateSubKey(_registryPath);
+                        key?.SetValue("AutoCleanEnabled", value ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    }
+                    catch { }
                 }
-                catch { }
+            }
+        }
+
+        internal static bool ReadAutoCleanEnabled(Func<object?> readValue)
+        {
+            try
+            {
+                return readValue() is int i ? (i != 0) : true;
+            }
+            catch
+            {
+                return true;
             }
         }
         // All triggers are shares of total RAM so they behave the same on 8 GB and 32 GB machines.
@@ -99,7 +115,15 @@ namespace WinGovernor.Services
         public event Action<long>? OnAutoCleanPerformed;
 
         public RamOptimizerService()
+            : this(Microsoft.Win32.Registry.CurrentUser, @"Software\WinGovernor")
         {
+        }
+
+        internal RamOptimizerService(Microsoft.Win32.RegistryKey registryRoot, string registryPath)
+        {
+            _registryRoot = registryRoot;
+            _registryPath = registryPath;
+
             // Acquire required NT privileges at startup
             NativeMethods.SetIncreasePrivilege(NativeMethods.SE_PROFILE_SINGLE_PROCESS_NAME);
             NativeMethods.SetIncreasePrivilege(NativeMethods.SE_INCREASE_QUOTA_NAME);
@@ -191,9 +215,18 @@ namespace WinGovernor.Services
             }
         }
 
-        public int OptimizeWorkingSets()
+        internal static bool ShouldSkipWorkingSetTrim(int pid, string processName, int currentPid, int foregroundPid, bool excludeForeground) =>
+            pid <= 4 ||
+            pid == currentPid ||
+            (excludeForeground && foregroundPid > 0 && pid == foregroundPid) ||
+            SystemProcessAllowlist.IsProtected(processName);
+
+        public int OptimizeWorkingSets() => OptimizeWorkingSets(excludeForeground: true);
+
+        public int OptimizeWorkingSets(bool excludeForeground)
         {
             int currentPid = Environment.ProcessId;
+            int foregroundPid = excludeForeground ? NativeMethods.GetForegroundProcessId() : 0;
             int trimmedCount = 0;
 
             Process[] processes = Process.GetProcesses();
@@ -201,8 +234,7 @@ namespace WinGovernor.Services
             {
                 try
                 {
-                    if (proc.Id <= 4 || proc.Id == currentPid) return;
-                    if (SystemProcessAllowlist.IsProtected(proc.ProcessName)) return;
+                    if (ShouldSkipWorkingSetTrim(proc.Id, proc.ProcessName, currentPid, foregroundPid, excludeForeground)) return;
 
                     IntPtr hProc = NativeMethods.OpenProcess(
                         NativeMethods.PROCESS_SET_QUOTA | NativeMethods.PROCESS_QUERY_INFORMATION, 
@@ -240,13 +272,15 @@ namespace WinGovernor.Services
             return Task.Run(() => DeepCleanRam());
         }
 
-        public long DeepCleanRam()
+        public long DeepCleanRam() => DeepCleanRam(excludeForeground: true);
+
+        public long DeepCleanRam(bool excludeForeground)
         {
             var before = GetMemoryMetrics();
             ulong beforeAvail = before.AvailableBytes;
 
             // 1. Trim process working sets
-            OptimizeWorkingSets();
+            OptimizeWorkingSets(excludeForeground);
 
             // 2. Purge Standby List (ISLC / RAMMap technique)
             PurgeStandbyList();
