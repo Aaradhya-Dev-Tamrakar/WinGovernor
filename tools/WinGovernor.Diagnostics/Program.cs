@@ -8,8 +8,8 @@ using WinGovernor.Diagnostics;
 
 bool windows = OperatingSystem.IsWindows();
 string usage = windows
-    ? "Usage: WinGovernor.Diagnostics memory --json | hangs [--limit 1-100] --json | mcp"
-    : "Usage: WinGovernor.Diagnostics memory --json";
+    ? "Usage: WinGovernor.Diagnostics memory --json | hangs [--limit 1-100] --json | startup-status --json | quarantine-journals [--limit 1-100] --json | mcp"
+    : "Usage: WinGovernor.Diagnostics memory --json | startup-status --json | quarantine-journals [--limit 1-100] --json";
 var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
 switch (args)
@@ -40,6 +40,22 @@ switch (args)
             && DiagnosticsReader.IsValidHangLimit(limit))
         {
             Console.WriteLine(JsonSerializer.Serialize(DiagnosticsReader.ListRecentHangs(limit), jsonOptions));
+            return 0;
+        }
+        break;
+    case ["startup-status", "--json"]:
+        Console.WriteLine(JsonSerializer.Serialize(DiagnosticsReader.GetStartupOrchestrationStatus(), jsonOptions));
+        return 0;
+    case ["quarantine-journals", "--json"]:
+        Console.WriteLine(JsonSerializer.Serialize(DiagnosticsReader.ListQuarantineJournals(), jsonOptions));
+        return 0;
+    case ["quarantine-journals", "--limit", _, "--json"]:
+    case ["quarantine-journals", "--json", "--limit", _]:
+        var journalLimitValue = args[1] == "--limit" ? args[2] : args[3];
+        if (int.TryParse(journalLimitValue, NumberStyles.None, CultureInfo.InvariantCulture, out int journalLimit)
+            && DiagnosticsReader.IsValidJournalLimit(journalLimit))
+        {
+            Console.WriteLine(JsonSerializer.Serialize(DiagnosticsReader.ListQuarantineJournals(journalLimit), jsonOptions));
             return 0;
         }
         break;

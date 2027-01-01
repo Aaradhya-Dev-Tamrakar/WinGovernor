@@ -78,6 +78,28 @@ class DiagnosticsCliTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("memory --json", result.stderr)
 
+    def test_startup_status_is_available_as_json(self):
+        result = self.run_cli("startup-status", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(result.stdout)
+        self.assertIn("snapshotPresent", status)
+        self.assertIn("snapshotId", status)
+        self.assertIn("pausedEntryIds", status)
+        self.assertIn("error", status)
+
+    def test_quarantine_journals_is_available_as_json_and_validates_limit(self):
+        result = self.run_cli("quarantine-journals", "--limit", "1", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journals = json.loads(result.stdout)
+        self.assertIn(journals["status"], ("ok", "missing", "partial", "unavailable"))
+        self.assertLessEqual(len(journals["journals"]), 1)
+        self.assertIn("skippedCount", journals)
+
+        invalid = self.run_cli("quarantine-journals", "--limit", "0", "--json")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertEqual(invalid.stdout, "")
+        self.assertIn("quarantine-journals", invalid.stderr)
+
     @unittest.skipIf(platform.system() == "Windows", "Windows includes watchdog and MCP commands")
     def test_windows_subcommands_are_unavailable(self):
         for args in (("hangs", "--json"), ("mcp",)):
