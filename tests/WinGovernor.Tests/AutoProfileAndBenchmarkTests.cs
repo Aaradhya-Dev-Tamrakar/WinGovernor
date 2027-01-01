@@ -79,6 +79,89 @@ public sealed class AutoProfileAndBenchmarkTests
     }
 
     [Fact]
+    public void Tray_idle_windowless_processes_do_not_trigger_call_or_game_mode()
+    {
+        var service = new AutoProfileRuleService(_ => 1);
+        var trayIdle = new[]
+        {
+            new AutoProfileProcessSample(101, "WhatsApp", HasVisibleWindow: false, IsForeground: false),
+            new AutoProfileProcessSample(102, "Teams", HasVisibleWindow: false, IsForeground: false),
+            new AutoProfileProcessSample(103, "cs2", HasVisibleWindow: false, IsForeground: false),
+        };
+
+        Assert.Equal(BoostProfile.None, service.EvaluateTargetProfile(trayIdle, BoostProfile.None, false));
+        Assert.Equal(BoostProfile.None, service.EvaluateTargetProfile(trayIdle, BoostProfile.None, false));
+        Assert.Equal(BoostProfile.None, service.EvaluateTargetProfile(trayIdle, BoostProfile.None, false));
+
+        var activeCall = new[]
+        {
+            new AutoProfileProcessSample(101, "WhatsApp", HasVisibleWindow: true, IsForeground: false),
+            new AutoProfileProcessSample(103, "cs2", HasVisibleWindow: false, IsForeground: false),
+        };
+        Assert.Equal(BoostProfile.None, service.EvaluateTargetProfile(activeCall, BoostProfile.None, false));
+        Assert.Equal(BoostProfile.CallMode, service.EvaluateTargetProfile(activeCall, BoostProfile.None, false));
+
+        var foregroundGame = new[]
+        {
+            new AutoProfileProcessSample(103, "cs2", HasVisibleWindow: false, IsForeground: true),
+        };
+        Assert.Equal(BoostProfile.CallMode, service.EvaluateTargetProfile(foregroundGame, BoostProfile.CallMode, false));
+        Assert.Equal(BoostProfile.GameMode, service.EvaluateTargetProfile(foregroundGame, BoostProfile.CallMode, false));
+    }
+
+    [Fact]
+    public async Task AutoProfileMonitor_skips_when_disabled_or_overridden_and_switches_when_enabled()
+    {
+        bool enabled = false;
+        int sampleCalls = 0;
+        BoostProfile active = BoostProfile.None;
+        var applied = new List<BoostProfile>();
+        var rules = new AutoProfileRuleService(_ => enabled ? 1 : 0);
+
+        using var monitor = new AutoProfileMonitor(
+            rules,
+            () => active,
+            profile =>
+            {
+                active = profile;
+                applied.Add(profile);
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                sampleCalls++;
+                return new[]
+                {
+                    new AutoProfileProcessSample(200, "Zoom", HasVisibleWindow: true, IsForeground: false),
+                };
+            },
+            TimeSpan.FromMinutes(10));
+
+        Assert.False(await monitor.EvaluateOnceAsync());
+        Assert.Equal(0, sampleCalls);
+
+        enabled = true;
+        Assert.False(await monitor.EvaluateOnceAsync()); // hysteresis match 1
+        Assert.Equal(1, sampleCalls);
+        Assert.True(await monitor.EvaluateOnceAsync()); // hysteresis match 2 -> activates CallMode
+        Assert.Equal(BoostProfile.CallMode, active);
+        Assert.Equal(new[] { BoostProfile.CallMode }, applied);
+
+        rules.MarkManualOverride();
+        Assert.False(await monitor.EvaluateOnceAsync());
+        Assert.Equal(2, sampleCalls); // skipped sampling while overridden
+
+        rules.ClearManualOverride();
+        Assert.False(rules.IsManuallyOverridden);
+        Assert.False(await monitor.EvaluateOnceAsync()); // match 1 (already CallMode -> stays CallMode)
+        Assert.Equal(3, sampleCalls);
+
+        monitor.Dispose();
+        Assert.False(await monitor.EvaluateOnceAsync());
+        Assert.Equal(3, sampleCalls);
+    }
+
+    [Fact]
     public void Benchmark_summary_parses_report_schema_and_metrics()
     {
         string directory = CreateTemporaryDirectory();

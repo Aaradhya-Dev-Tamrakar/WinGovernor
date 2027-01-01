@@ -20,6 +20,8 @@ namespace WinGovernor
         private readonly RamOptimizerService _ramOptimizer;
         private readonly CpuOptimizerService _cpuOptimizer;
         private readonly TurboBoostService _turboBoost;
+        private readonly AutoProfileRuleService _autoProfileRules;
+        private readonly AutoProfileMonitor _autoProfileMonitor;
         private readonly StartupManagerService _startupManager;
         private readonly SystemTweakService _systemTweaks;
         private readonly HungProcessWatchdogService _hungWatchdog;
@@ -68,12 +70,13 @@ namespace WinGovernor
             _ramOptimizer = new RamOptimizerService();
             _cpuOptimizer = new CpuOptimizerService();
             _turboBoost = new TurboBoostService(_ramOptimizer, _cpuOptimizer);
+            _autoProfileRules = new AutoProfileRuleService();
             _startupManager = new StartupManagerService();
             _systemTweaks = new SystemTweakService();
             _hungWatchdog = new HungProcessWatchdogService();
 
             // Initialize Views
-            _boostView = new TurboBoostView(_ramOptimizer, _turboBoost, _cpuOptimizer);
+            _boostView = new TurboBoostView(_ramOptimizer, _turboBoost, _cpuOptimizer, _autoProfileRules);
             _startupAndTweaksView = new StartupAndTweaksView(_startupManager, _systemTweaks);
             _hungLogView = new HungLogView(_hungWatchdog);
             _storageView = new StorageView();
@@ -160,6 +163,12 @@ namespace WinGovernor
             };
 
             _updateTimer.Tick += (s, e) => _ = CheckForUpdatesAsync(interactive: false);
+
+            _autoProfileMonitor = new AutoProfileMonitor(
+                _autoProfileRules,
+                _turboBoost,
+                onNotice: msg => Dispatcher.BeginInvoke(() => _boostView.LogMessage(msg)));
+            _autoProfileMonitor.Start();
 
             _ipcHost = new WinGovernorIpcHost(
                 _ramOptimizer,
@@ -479,6 +488,7 @@ namespace WinGovernor
                 _headerTimer.Stop();
                 _toastTimer.Stop();
                 _updateTimer.Stop();
+                _autoProfileMonitor.Dispose();
                 _ipcHost.Dispose();
                 _trayManager?.Dispose();
                 _ramOptimizer.Dispose();
@@ -774,6 +784,7 @@ namespace WinGovernor
                         {
                             await UpdateService.InstallAsync(update, progress: null, silent: true, canProceed: IsIdleForAutoUpdate);
                             UpdateService.ClearAutoUpdateFailures(Microsoft.Win32.Registry.CurrentUser, UpdateService.DefaultKeyPath);
+                            _autoProfileMonitor.Dispose();
                             _ipcHost.Dispose();
                             _trayManager?.Dispose();
                             Application.Current.Shutdown();
@@ -837,6 +848,7 @@ namespace WinGovernor
                     ToastBanner.BeginAnimation(OpacityProperty, null);
                     ToastBanner.Opacity = 1;
                 }));
+                _autoProfileMonitor.Dispose();
                 _ipcHost.Dispose();
                 _trayManager?.Dispose();
                 Application.Current.Shutdown();

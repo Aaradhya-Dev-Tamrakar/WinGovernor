@@ -16,26 +16,28 @@ namespace WinGovernor.Views
         private readonly TurboBoostService _turboBoost;
         private readonly CpuOptimizerService _cpuOptimizer;
         private readonly PowerPlanService _powerPlans = new();
-        private readonly AutoProfileRuleService _autoProfileRules = new();
+        private readonly AutoProfileRuleService _autoProfileRules;
         private readonly WorkloadBenchmarkSummaryService _benchmarkSummaryService = new();
         private readonly DispatcherTimer _timer;
         private int _uiTickCount = 0;
         private int _hogRefreshInFlight;
-        private int _autoProfileEvaluationInFlight;
-        private int _autoProfileTickCount;
         private int _benchmarkRequestId;
         private bool _isSyncingToggles;
         private volatile bool _isViewLoaded;
-        private volatile bool _isManuallyOverridden;
 
         public event Action<string>? OnStatusNotification;
 
-        public TurboBoostView(RamOptimizerService ramOptimizer, TurboBoostService turboBoost, CpuOptimizerService cpuOptimizer)
+        public TurboBoostView(
+            RamOptimizerService ramOptimizer,
+            TurboBoostService turboBoost,
+            CpuOptimizerService cpuOptimizer,
+            AutoProfileRuleService? autoProfileRules = null)
         {
             InitializeComponent();
             _ramOptimizer = ramOptimizer;
             _turboBoost = turboBoost;
             _cpuOptimizer = cpuOptimizer;
+            _autoProfileRules = autoProfileRules ?? new AutoProfileRuleService();
 
             _turboBoost.OnLogMessage += LogMessage;
             _turboBoost.OnProfileChanged += ProfileChanged;
@@ -62,10 +64,6 @@ namespace WinGovernor.Views
             {
                 UpdateMemoryUi();
                 UpdateCpuUi();
-                if (++_autoProfileTickCount % 5 == 0)
-                {
-                    RefreshAutoProfile();
-                }
             };
 
             _isSyncingToggles = true;
@@ -165,90 +163,6 @@ namespace WinGovernor.Views
                 _timer.Start();
                 UpdateMemoryUi();
             }
-        }
-
-        private void RefreshAutoProfile()
-        {
-            if (!_isViewLoaded || !_autoProfileRules.Enabled
-                || System.Threading.Interlocked.CompareExchange(ref _autoProfileEvaluationInFlight, 1, 0) != 0)
-            {
-                return;
-            }
-
-            _ = EvaluateAutoProfileAsync();
-        }
-
-        private async System.Threading.Tasks.Task EvaluateAutoProfileAsync()
-        {
-            try
-            {
-                List<string> processNames = await System.Threading.Tasks.Task.Run(GetRunningProcessNames).ConfigureAwait(false);
-                if (!_isViewLoaded || _isManuallyOverridden || !_autoProfileRules.Enabled)
-                {
-                    return;
-                }
-
-                BoostProfile currentProfile = _turboBoost.ActiveProfile;
-                BoostProfile targetProfile = _autoProfileRules.EvaluateTargetProfile(
-                    processNames,
-                    currentProfile,
-                    _isManuallyOverridden);
-                if (targetProfile == currentProfile)
-                {
-                    return;
-                }
-
-                if (targetProfile == BoostProfile.None)
-                {
-                    await _turboBoost.DeactivateBoostAsync().ConfigureAwait(false);
-                }
-                else
-                {
-                    await _turboBoost.ActivateBoostAsync(targetProfile).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                if (_isViewLoaded && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                {
-                    await Dispatcher.InvokeAsync(() =>
-                    {
-                        if (_isViewLoaded)
-                        {
-                            LogMessage($"[Auto-Profile] Evaluation failed: {ex.Message}");
-                        }
-                    });
-                }
-            }
-            finally
-            {
-                System.Threading.Interlocked.Exchange(ref _autoProfileEvaluationInFlight, 0);
-            }
-        }
-
-        private static List<string> GetRunningProcessNames()
-        {
-            var processNames = new List<string>();
-            foreach (Process process in Process.GetProcesses())
-            {
-                using (process)
-                {
-                    try
-                    {
-                        processNames.Add(process.ProcessName);
-                    }
-                    catch (System.ComponentModel.Win32Exception)
-                    {
-                        // A process may exit or deny access during enumeration.
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // A process may exit or deny access during enumeration.
-                    }
-                }
-            }
-
-            return processNames;
         }
 
         private async System.Threading.Tasks.Task RefreshLatestBenchmarkSummaryAsync()
@@ -577,7 +491,7 @@ namespace WinGovernor.Views
                 _autoProfileRules.Enabled = e.NewValue;
                 if (e.NewValue)
                 {
-                    _isManuallyOverridden = false;
+                    _autoProfileRules.ClearManualOverride();
                 }
                 LogMessage(e.NewValue
                     ? "Opt-in auto-profile rules enabled."
@@ -597,7 +511,7 @@ namespace WinGovernor.Views
             _ = requestedProfile;
             // Any manual boost activate/deactivate action overrides auto-profile rules until
             // the user re-enables Auto-Profile Rules or restarts the session.
-            _isManuallyOverridden = true;
+            _autoProfileRules.MarkManualOverride();
         }
 
         private async void BtnTameCpuHogs_Click(object sender, RoutedEventArgs e)
