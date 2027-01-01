@@ -298,6 +298,7 @@ namespace WinGovernor.Services.StartupOrchestration
                 Debug.WriteLine($"[StartupInventory] Could not enumerate scheduled tasks: {ex.Message}");
             }
 
+            results.AddRange(new WindowsPackagedStartupTaskInventoryProvider().EnumeratePackagedStartupTasks());
             return results;
         }
 
@@ -373,6 +374,87 @@ namespace WinGovernor.Services.StartupOrchestration
             }
 
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Read-only inventory of packaged StartupTask state stored by Windows for the current user.
+    /// </summary>
+    public sealed class WindowsPackagedStartupTaskInventoryProvider
+    {
+        private const string SystemAppDataKeyPath =
+            @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+
+        public IReadOnlyList<RawStartupEntry> EnumeratePackagedStartupTasks()
+        {
+            var results = new List<RawStartupEntry>();
+            try
+            {
+                using var systemAppData = Registry.CurrentUser.OpenSubKey(SystemAppDataKeyPath, writable: false);
+                if (systemAppData == null)
+                    return results;
+
+                foreach (string packageFamilyName in systemAppData.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var packageKey = systemAppData.OpenSubKey(packageFamilyName, writable: false);
+                        if (packageKey == null)
+                            continue;
+
+                        foreach (string appId in packageKey.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using var stateKey = packageKey.OpenSubKey($@"{appId}\State", writable: false);
+                                if (stateKey == null)
+                                    continue;
+
+                                foreach (string taskName in stateKey.GetValueNames())
+                                {
+                                    try
+                                    {
+                                        if (string.IsNullOrWhiteSpace(taskName) ||
+                                            stateKey.GetValue(taskName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not int state)
+                                            continue;
+
+                                        string location = $@"HKCU\{SystemAppDataKeyPath}\{packageFamilyName}\{appId}\State\{taskName}";
+                                        results.Add(new RawStartupEntry
+                                        {
+                                            EntryId = $"packaged-startup:{packageFamilyName}:{appId}:{taskName}",
+                                            DisplayName = taskName,
+                                            Source = StartupEntrySource.PackagedStartupTask,
+                                            Location = location,
+                                            Command = string.Empty,
+                                            Publisher = packageFamilyName,
+                                            IsEnabled = state is 2 or 4 or 6,
+                                            RegistryValueKind = "StartupTaskState",
+                                        });
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Debug.WriteLine($"[StartupInventory] Skipping packaged startup task: {ex.Message}");
+                                    }
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"[StartupInventory] Skipping packaged app state: {ex.Message}");
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[StartupInventory] Skipping packaged app package: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[StartupInventory] Could not enumerate packaged startup tasks: {ex.Message}");
+            }
+
+            return results;
         }
     }
 }

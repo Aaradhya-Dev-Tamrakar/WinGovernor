@@ -125,6 +125,9 @@ namespace WinGovernor.Services.StartupOrchestration
 
         public StartupProtectionReason EvaluateProtectionReason(RawStartupEntry raw)
         {
+            if (raw.Source == StartupEntrySource.PackagedStartupTask)
+                return StartupProtectionReason.WindowsComponent;
+
             if (IsSelfManaged(raw))
                 return StartupProtectionReason.SelfManaged;
 

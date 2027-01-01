@@ -12,6 +12,7 @@ namespace WinGovernor.Models
         StartupFolderCurrentUser,
         StartupFolderCommon,
         ScheduledTask,
+        PackagedStartupTask,
     }
 
     public enum StartupEligibility

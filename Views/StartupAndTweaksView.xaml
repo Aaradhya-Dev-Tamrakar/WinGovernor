@@ -158,6 +158,7 @@
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="190"/>
                                             <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
@@ -188,6 +189,11 @@
                                                 Visibility="{Binding CanLaunchOnDemand}"
                                                 Tag="{Binding EntryId}"
                                                 Click="BtnLaunchManaged_Click"/>
+                                        <Button Grid.Column="4" Content="Create Shortcut" Style="{StaticResource SecondaryButton}"
+                                                Padding="8,4" FontSize="10.5" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                Visibility="{Binding CanLaunchOnDemand}"
+                                                Tag="{Binding EntryId}"
+                                                Click="BtnCreateStartupShortcut_Click"/>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
