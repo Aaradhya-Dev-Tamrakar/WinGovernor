@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WinGovernor.Models;
 using WinGovernor.Services;
 
@@ -13,10 +16,17 @@ namespace WinGovernor.Views
         private readonly TurboBoostService _turboBoost;
         private readonly CpuOptimizerService _cpuOptimizer;
         private readonly PowerPlanService _powerPlans = new();
+        private readonly AutoProfileRuleService _autoProfileRules = new();
+        private readonly WorkloadBenchmarkSummaryService _benchmarkSummaryService = new();
         private readonly DispatcherTimer _timer;
         private int _uiTickCount = 0;
         private int _hogRefreshInFlight;
+        private int _autoProfileEvaluationInFlight;
+        private int _autoProfileTickCount;
+        private int _benchmarkRequestId;
         private bool _isSyncingToggles;
+        private volatile bool _isViewLoaded;
+        private volatile bool _isManuallyOverridden;
 
         public event Action<string>? OnStatusNotification;
 
@@ -52,13 +62,17 @@ namespace WinGovernor.Views
             {
                 UpdateMemoryUi();
                 UpdateCpuUi();
+                if (++_autoProfileTickCount % 5 == 0)
+                {
+                    RefreshAutoProfile();
+                }
             };
-            _timer.Start();
 
             _isSyncingToggles = true;
             ToggleAutoClean.IsChecked = _ramOptimizer.AutoCleanEnabled;
             TxtAutoCleanInfo.Text = _ramOptimizer.DescribeAutoCleanTriggers(_ramOptimizer.GetMemoryMetrics().TotalPhysicalGB);
             ToggleAutoTameCpu.IsChecked = _cpuOptimizer.AutoTameEnabled;
+            ToggleAutoProfileRules.IsChecked = _autoProfileRules.Enabled;
             _isSyncingToggles = false;
             UpdateMemoryUi();
             UpdateCpuUi();
@@ -78,9 +92,20 @@ namespace WinGovernor.Views
 
             Loaded += (s, e) =>
             {
+                _isViewLoaded = true;
+                if (!_timer.IsEnabled)
+                {
+                    _timer.Start();
+                }
                 RootScrollViewer.ScrollToTop();
                 _ = RefreshPowerPlansAsync();
                 RefreshTopCpuHogs();
+                _ = RefreshLatestBenchmarkSummaryAsync();
+            };
+            Unloaded += (s, e) =>
+            {
+                _isViewLoaded = false;
+                _timer.Stop();
             };
         }
 
@@ -139,6 +164,166 @@ namespace WinGovernor.Views
             {
                 _timer.Start();
                 UpdateMemoryUi();
+            }
+        }
+
+        private void RefreshAutoProfile()
+        {
+            if (!_isViewLoaded || !_autoProfileRules.Enabled
+                || System.Threading.Interlocked.CompareExchange(ref _autoProfileEvaluationInFlight, 1, 0) != 0)
+            {
+                return;
+            }
+
+            _ = EvaluateAutoProfileAsync();
+        }
+
+        private async System.Threading.Tasks.Task EvaluateAutoProfileAsync()
+        {
+            try
+            {
+                List<string> processNames = await System.Threading.Tasks.Task.Run(GetRunningProcessNames).ConfigureAwait(false);
+                if (!_isViewLoaded || _isManuallyOverridden || !_autoProfileRules.Enabled)
+                {
+                    return;
+                }
+
+                BoostProfile currentProfile = _turboBoost.ActiveProfile;
+                BoostProfile targetProfile = _autoProfileRules.EvaluateTargetProfile(
+                    processNames,
+                    currentProfile,
+                    _isManuallyOverridden);
+                if (targetProfile == currentProfile)
+                {
+                    return;
+                }
+
+                if (targetProfile == BoostProfile.None)
+                {
+                    await _turboBoost.DeactivateBoostAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    await _turboBoost.ActivateBoostAsync(targetProfile).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_isViewLoaded && !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (_isViewLoaded)
+                        {
+                            LogMessage($"[Auto-Profile] Evaluation failed: {ex.Message}");
+                        }
+                    });
+                }
+            }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _autoProfileEvaluationInFlight, 0);
+            }
+        }
+
+        private static List<string> GetRunningProcessNames()
+        {
+            var processNames = new List<string>();
+            foreach (Process process in Process.GetProcesses())
+            {
+                using (process)
+                {
+                    try
+                    {
+                        processNames.Add(process.ProcessName);
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        // A process may exit or deny access during enumeration.
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // A process may exit or deny access during enumeration.
+                    }
+                }
+            }
+
+            return processNames;
+        }
+
+        private async System.Threading.Tasks.Task RefreshLatestBenchmarkSummaryAsync()
+        {
+            await LoadBenchmarkSummaryAsync(null);
+        }
+
+        private async System.Threading.Tasks.Task LoadBenchmarkSummaryAsync(string? reportPath)
+        {
+            int requestId = System.Threading.Interlocked.Increment(ref _benchmarkRequestId);
+            WorkloadBenchmarkSummary? summary = await System.Threading.Tasks.Task.Run(() =>
+                reportPath is null
+                    ? _benchmarkSummaryService.FindLatestSummary()
+                    : _benchmarkSummaryService.LoadSummary(reportPath)).ConfigureAwait(false);
+
+            if (requestId != _benchmarkRequestId || !_isViewLoaded
+                || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
+
+            await Dispatcher.InvokeAsync(() => DisplayBenchmarkSummary(summary));
+        }
+
+        private void DisplayBenchmarkSummary(WorkloadBenchmarkSummary? summary)
+        {
+            if (summary is null)
+            {
+                TxtBenchmarkSummary.Text = "No valid local workload benchmark report found. Run a benchmark or open an existing JSON report.";
+                return;
+            }
+
+            var lines = new List<string>
+            {
+                $"Captured {summary.CapturedAtUtc.ToLocalTime():g}"
+                    + (string.IsNullOrWhiteSpace(summary.OsBuildLabel) ? string.Empty : $" • {summary.OsBuildLabel}"),
+                $"Scenarios: {summary.ScenarioCount}"
+                    + (string.IsNullOrWhiteSpace(summary.OptimizationName) ? string.Empty : $" • Optimization: {summary.OptimizationName}")
+            };
+
+            foreach (WorkloadBenchmarkMetricSummary metric in summary.Metrics)
+            {
+                string label = metric.MetricName switch
+                {
+                    "responsivenessMs" => "Responsiveness",
+                    "throughputMs" => "Throughput",
+                    "memoryDeltaMb" => "Memory delta",
+                    _ => metric.MetricName
+                };
+                string baseline = metric.BaselineMedian?.ToString("0.##") ?? "n/a";
+                string optimized = metric.OptimizedMedian?.ToString("0.##") ?? "n/a";
+                string delta = metric.DeltaPercent.HasValue ? $"{metric.DeltaPercent:+0.##;-0.##;0}%" : "n/a";
+                lines.Add($"{label}: baseline {baseline}, optimized {optimized}, change {delta}");
+            }
+
+            if (summary.Notes.Count > 0)
+            {
+                lines.AddRange(summary.Notes);
+            }
+
+            TxtBenchmarkSummary.Text = string.Join(Environment.NewLine, lines);
+        }
+
+        private async void BtnOpenBenchmarkReport_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new OpenFileDialog
+            {
+                CheckFileExists = true,
+                Filter = "Workload benchmark JSON (*.json)|*.json|JSON files (*.json)|*.json",
+                Multiselect = false,
+                Title = "Open Workload Benchmark Report"
+            };
+            if (dialog.ShowDialog() == true)
+            {
+                await LoadBenchmarkSummaryAsync(dialog.FileName);
             }
         }
 
@@ -250,6 +435,7 @@ namespace WinGovernor.Views
 
         private async void BtnGameBoost_Click(object sender, RoutedEventArgs e)
         {
+            MarkManualProfileOverride(BoostProfile.GameMode);
             try
             {
                 if (_turboBoost.ActiveProfile == BoostProfile.GameMode)
@@ -270,6 +456,7 @@ namespace WinGovernor.Views
 
         private async void BtnWorkBoost_Click(object sender, RoutedEventArgs e)
         {
+            MarkManualProfileOverride(BoostProfile.WorkMode);
             try
             {
                 if (_turboBoost.ActiveProfile == BoostProfile.WorkMode)
@@ -290,6 +477,7 @@ namespace WinGovernor.Views
 
         private async void BtnStudyMode_Click(object sender, RoutedEventArgs e)
         {
+            MarkManualProfileOverride(BoostProfile.StudyMode);
             try
             {
                 if (_turboBoost.ActiveProfile == BoostProfile.StudyMode)
@@ -310,6 +498,7 @@ namespace WinGovernor.Views
 
         private async void BtnCallMode_Click(object sender, RoutedEventArgs e)
         {
+            MarkManualProfileOverride(BoostProfile.CallMode);
             try
             {
                 if (_turboBoost.ActiveProfile == BoostProfile.CallMode)
@@ -330,6 +519,7 @@ namespace WinGovernor.Views
 
         private async void BtnIdleMode_Click(object sender, RoutedEventArgs e)
         {
+            MarkManualProfileOverride(BoostProfile.IdleMode);
             try
             {
                 if (_turboBoost.ActiveProfile == BoostProfile.IdleMode)
@@ -376,6 +566,31 @@ namespace WinGovernor.Views
             LogMessage(_ramOptimizer.AutoCleanEnabled 
                 ? "Intelligent Auto-RAM Watchdog enabled (silent background cleaning)." 
                 : "Intelligent Auto-RAM Watchdog disabled.");
+        }
+
+        private void ToggleAutoProfileRules_CheckedChanged(object sender, RoutedPropertyChangedEventArgs<bool> e)
+        {
+            if (_isSyncingToggles) return;
+
+            try
+            {
+                _autoProfileRules.Enabled = e.NewValue;
+                LogMessage(e.NewValue
+                    ? "Opt-in auto-profile rules enabled."
+                    : "Opt-in auto-profile rules disabled.");
+            }
+            catch (Exception ex)
+            {
+                _isSyncingToggles = true;
+                ToggleAutoProfileRules.IsChecked = _autoProfileRules.Enabled;
+                _isSyncingToggles = false;
+                LogMessage($"[Auto-Profile] Could not save setting: {ex.Message}");
+            }
+        }
+
+        private void MarkManualProfileOverride(BoostProfile requestedProfile)
+        {
+            _isManuallyOverridden = _turboBoost.ActiveProfile != requestedProfile;
         }
 
         private async void BtnTameCpuHogs_Click(object sender, RoutedEventArgs e)

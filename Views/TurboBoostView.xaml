@@ -260,6 +260,42 @@
                 </Border>
             </Grid>
 
+            <Border Style="{StaticResource CardPanel}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,18,0">
+                        <TextBlock Text="AUTO-PROFILE RULES" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                        <TextBlock Text="Auto-Profile Rules (Off by default)" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
+                        <TextBlock Text="Suggests Call or Game Boost from matching running apps after consecutive checks. It never overrides a manually chosen boost profile and does not enable CPU EcoQoS auto-tame."
+                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    </StackPanel>
+                    <controls:ToggleSwitch x:Name="ToggleAutoProfileRules" Grid.Column="1" VerticalAlignment="Center"
+                                           AccentBrush="{DynamicResource AccentPrimary}" CheckedChanged="ToggleAutoProfileRules_CheckedChanged"/>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource CardPanel}" Margin="0,0,0,20">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="WORKLOAD BENCHMARK" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Verify Impact" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}"/>
+                        </StackPanel>
+                        <Button x:Name="BtnOpenBenchmarkReport" Content="Open Report..." HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Style="{StaticResource SecondaryButton}" Click="BtnOpenBenchmarkReport_Click"/>
+                    </Grid>
+                    <TextBlock x:Name="TxtBenchmarkSummary" Grid.Row="1" Text="No local workload benchmark report found. Run a benchmark or open an existing JSON report."
+                               FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                </Grid>
+            </Border>
+
             <!-- Power Performance Profile (independent of Game/Work/Study boost) -->
             <Border Style="{StaticResource CardPanel}" Margin="0,0,0,20">
                 <StackPanel>
