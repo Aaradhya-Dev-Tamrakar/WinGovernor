@@ -24,13 +24,33 @@ namespace WinGovernor
             PropertyNameCaseInsensitive = true,
         };
 
+        internal static string DefaultStartupDataDirectory =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "WinGovernor");
+
         internal static string DefaultStartupSnapshotPath =>
+            Path.Combine(DefaultStartupDataDirectory, "startup-orchestration-snapshot.json");
+
+        internal static string DefaultStartupProfilesPath =>
+            Path.Combine(DefaultStartupDataDirectory, "startup-orchestration-profiles.json");
+
+        internal static string LegacyStartupSnapshotPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "WinGovernor", "startup-orchestration-snapshot.json");
 
-        internal static string DefaultStartupProfilesPath =>
+        internal static string LegacyStartupProfilesPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "WinGovernor", "startup-orchestration-profiles.json");
+
+        internal static bool HasLegacyStartupSnapshot(string? legacyPath = null, string? protectedPath = null)
+        {
+            string legacy = legacyPath ?? LegacyStartupSnapshotPath;
+            string current = protectedPath ?? DefaultStartupSnapshotPath;
+            if (File.Exists(current) || !File.Exists(legacy))
+                return false;
+
+            var info = new FileInfo(legacy);
+            return (info.Attributes & FileAttributes.ReparsePoint) == 0;
+        }
 
         [STAThread]
         public static int Main(string[] args)
@@ -124,7 +144,7 @@ namespace WinGovernor
                 var activeLauncher = launcher ?? new OnDemandDependencyLauncher(
                     new WindowsServiceControlAdapter(),
                     new WindowsProcessLauncher(),
-                    new FileStartupSnapshotStore(DefaultStartupSnapshotPath));
+                    FileStartupSnapshotStore.CreateProtected(DefaultStartupSnapshotPath));
 
                 OnDemandLaunchResult result = activeLauncher.LaunchAsync(profile).GetAwaiter().GetResult();
                 if (result.Succeeded)
@@ -140,11 +160,25 @@ namespace WinGovernor
             }
         }
 
-        internal static OnDemandLaunchProfile? ResolveDefaultProfile(string entryId, string? profilesPath = null)
+        internal static OnDemandLaunchProfile? ResolveDefaultProfile(
+            string entryId,
+            string? profilesPath = null,
+            bool? enforceProtectedAcl = null)
         {
             string path = profilesPath ?? DefaultStartupProfilesPath;
-            if (!File.Exists(path))
-                return null;
+            bool enforce = enforceProtectedAcl ?? (profilesPath == null);
+
+            if (enforce)
+            {
+                if (!StartupOrchestrationStoreSecurity.VerifyProtectedReadableFile(path))
+                    return null;
+            }
+            else
+            {
+                if (!File.Exists(path))
+                    return null;
+                StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(path), "Startup profiles file");
+            }
 
             string json = File.ReadAllText(path);
             if (string.IsNullOrWhiteSpace(json))
@@ -340,6 +374,7 @@ namespace WinGovernor
 
             private static void SetServiceStartType(string serviceName, ServiceStartupType startType, bool delayed)
             {
+                string validatedName = ValidateServiceName(serviceName);
                 string mode = startType switch
                 {
                     ServiceStartupType.AutomaticDelayed => "delayed-auto",
@@ -349,7 +384,7 @@ namespace WinGovernor
                     _ => throw new InvalidOperationException($"Unsupported service start type '{startType}'."),
                 };
 
-                RunTool("sc.exe", $"config \"{serviceName}\" start= {mode}");
+                RunTool("sc.exe", ["config", validatedName, "start=", mode]);
             }
 
             private static void ApplyRegistryRunDecision(StartupEntry entry, StartupDecision decision)
@@ -396,8 +431,9 @@ namespace WinGovernor
 
             private static void ApplyStartupFolderDecision(StartupEntry entry, StartupDecision decision)
             {
-                string activePath = entry.Location;
+                string activePath = ValidateStartupFolderFilePath(entry.Location);
                 string disabledPath = activePath + DisabledSuffix;
+                StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(disabledPath), "Startup folder disabled target");
 
                 if (decision == StartupDecision.OnDemand)
                 {
@@ -413,8 +449,9 @@ namespace WinGovernor
 
             private static void RestoreStartupFolder(StartupOriginalState original)
             {
-                string activePath = original.Location;
+                string activePath = ValidateStartupFolderFilePath(original.Location);
                 string disabledPath = activePath + DisabledSuffix;
+                StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(disabledPath), "Startup folder disabled target");
 
                 if (original.OriginalEnabled)
                 {
@@ -438,8 +475,102 @@ namespace WinGovernor
 
             private static void SetScheduledTaskEnabled(string taskPath, bool enabled)
             {
+                string validatedPath = ValidateScheduledTaskPath(taskPath);
                 string flag = enabled ? "/enable" : "/disable";
-                RunTool("schtasks.exe", $"/change /tn \"{taskPath}\" {flag}");
+                RunTool("schtasks.exe", ["/change", "/tn", validatedPath, flag]);
+            }
+
+            internal static string ValidateServiceName(string? serviceName)
+            {
+                if (string.IsNullOrWhiteSpace(serviceName))
+                    throw new ArgumentException("Service name cannot be empty.", nameof(serviceName));
+
+                if (serviceName is "." or "..")
+                    throw new ArgumentException($"Invalid service name '{serviceName}'.", nameof(serviceName));
+
+                foreach (char c in serviceName)
+                {
+                    if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '\'' or '\\' or '/')
+                        throw new ArgumentException($"Service name '{serviceName}' contains disallowed characters.", nameof(serviceName));
+                }
+
+                return serviceName;
+            }
+
+            internal static string ValidateScheduledTaskPath(string? taskPath)
+            {
+                if (string.IsNullOrWhiteSpace(taskPath))
+                    throw new ArgumentException("Scheduled task path cannot be empty.", nameof(taskPath));
+
+                if (!taskPath.StartsWith('\\') || taskPath.Length < 2 || taskPath.EndsWith('\\'))
+                    throw new ArgumentException($"Scheduled task path '{taskPath}' must start with '\\' and name a task.", nameof(taskPath));
+
+                foreach (char c in taskPath)
+                {
+                    if (char.IsControl(c) || c == '"')
+                        throw new ArgumentException($"Scheduled task path '{taskPath}' contains disallowed characters.", nameof(taskPath));
+                }
+
+                foreach (string segment in taskPath.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (segment is "." or "..")
+                        throw new ArgumentException($"Scheduled task path '{taskPath}' cannot contain traversal segments.", nameof(taskPath));
+                }
+
+                return taskPath;
+            }
+
+            internal static string ValidateStartupFolderFilePath(string? filePath, IEnumerable<string>? allowedRoots = null)
+            {
+                if (string.IsNullOrWhiteSpace(filePath))
+                    throw new ArgumentException("Startup folder path cannot be empty.", nameof(filePath));
+
+                foreach (char c in filePath)
+                {
+                    if (char.IsControl(c))
+                        throw new ArgumentException("Startup folder path contains control characters.", nameof(filePath));
+                }
+
+                string fullPath = Path.GetFullPath(filePath);
+                string fileName = Path.GetFileName(fullPath);
+                if (string.IsNullOrEmpty(fileName) || fileName.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Startup folder path must reference an active base file name.", nameof(filePath));
+
+                IEnumerable<string> roots = allowedRoots ??
+                [
+                    Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup),
+                ];
+
+                string? parentDir = Path.GetDirectoryName(fullPath);
+                string? matchedRoot = null;
+                foreach (string rawRoot in roots)
+                {
+                    if (string.IsNullOrWhiteSpace(rawRoot))
+                        continue;
+
+                    string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawRoot));
+                    string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+                    if (fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(Path.TrimEndingDirectorySeparator(parentDir ?? string.Empty), rootFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedRoot = rootFull;
+                        break;
+                    }
+                }
+
+                if (matchedRoot == null)
+                    throw new UnauthorizedAccessException($"Startup folder path '{filePath}' is outside allowed Windows Startup folders.");
+
+                var dirInfo = new DirectoryInfo(matchedRoot);
+                while (dirInfo != null)
+                {
+                    StartupOrchestrationStoreSecurity.RejectReparsePoint(dirInfo, "Startup folder directory");
+                    dirInfo = dirInfo.Parent;
+                }
+
+                StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(fullPath), "Startup folder entry");
+                return fullPath;
             }
 
             private static bool TrySplitRegistryLocation(string location, out RegistryKey root, out string subKeyPath, out string valueName)
@@ -465,24 +596,52 @@ namespace WinGovernor
                 return !string.IsNullOrEmpty(subKeyPath) && !string.IsNullOrEmpty(valueName);
             }
 
-            private static void RunTool(string fileName, string arguments)
+            private static string RunTool(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 10000) =>
+                RunToolExecutable(Path.Combine(Environment.SystemDirectory, fileName), arguments, timeoutMs);
+
+            internal static string RunToolExecutable(string executablePath, IReadOnlyList<string> arguments, int timeoutMs = 10000)
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = Path.Combine(Environment.SystemDirectory, fileName),
-                    Arguments = arguments,
+                    FileName = executablePath,
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
+                foreach (string arg in arguments)
+                    psi.ArgumentList.Add(arg);
 
+                string toolLabel = Path.GetFileName(executablePath);
                 using var proc = Process.Start(psi)
-                    ?? throw new InvalidOperationException($"Could not start {fileName}.");
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(10000);
+                    ?? throw new InvalidOperationException($"Could not start {toolLabel}.");
+
+                Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync();
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
+
+                if (!proc.WaitForExit(timeoutMs))
+                {
+                    try { proc.Kill(entireProcessTree: true); }
+                    catch { }
+                    try { proc.WaitForExit(2000); }
+                    catch { }
+                    throw new System.TimeoutException($"{toolLabel} timed out after {timeoutMs} ms.");
+                }
+
+                // Wait briefly for redirected pipes to flush after exit (bounded in case a child inherited them).
+                bool drained = Task.WhenAll(stdoutTask, stderrTask).Wait(TimeSpan.FromSeconds(2));
+                string stdout = drained && stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+                string stderr = drained && stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
+
                 if (proc.ExitCode != 0)
-                    throw new InvalidOperationException($"{fileName} exited with code {proc.ExitCode}: {stderr.Trim()}");
+                {
+                    string detail = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdout.Trim();
+                    throw new InvalidOperationException(string.IsNullOrEmpty(detail)
+                        ? $"{toolLabel} exited with code {proc.ExitCode}."
+                        : $"{toolLabel} exited with code {proc.ExitCode}: {detail}");
+                }
+
+                return stdout;
             }
         }
     }

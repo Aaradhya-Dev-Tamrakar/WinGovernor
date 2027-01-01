@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using WinGovernor.Models;
 using WinGovernor.Services.StartupOrchestration;
 
@@ -694,6 +696,323 @@ public sealed class StartupOrchestrationTests : IDisposable
 
         store.Clear();
         Assert.Null(store.Load());
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Security hardening, ACL enforcement, ArgumentList & zero-false-conflict
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void Default_startup_store_paths_reside_under_ProgramData_not_LocalAppData()
+    {
+        string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        Assert.StartsWith(Path.Combine(programData, "WinGovernor"), Program.DefaultStartupSnapshotPath, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.Combine(programData, "WinGovernor"), Program.DefaultStartupProfilesPath, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.Combine(localAppData, "WinGovernor"), Program.LegacyStartupSnapshotPath, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEqual(Program.LegacyStartupSnapshotPath, Program.DefaultStartupSnapshotPath, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void HasLegacyStartupSnapshot_reports_true_only_when_legacy_exists_without_protected_snapshot()
+    {
+        Directory.CreateDirectory(_tempDir);
+        string legacy = Path.Combine(_tempDir, "legacy-snapshot.json");
+        string current = Path.Combine(_tempDir, "protected-snapshot.json");
+
+        Assert.False(Program.HasLegacyStartupSnapshot(legacy, current));
+
+        File.WriteAllText(legacy, "{}");
+        Assert.True(Program.HasLegacyStartupSnapshot(legacy, current));
+
+        File.WriteAllText(current, "{}");
+        Assert.False(Program.HasLegacyStartupSnapshot(legacy, current));
+    }
+
+    [Fact]
+    public void StartupOrchestrationStoreSecurity_accepts_admin_system_and_rejects_untrusted_writers()
+    {
+        var admins = new SecurityIdentifier("S-1-5-32-544");
+        var system = new SecurityIdentifier("S-1-5-18");
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+
+        var safe = new DirectorySecurity();
+        safe.SetOwner(admins);
+        safe.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        const InheritanceFlags inh = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        safe.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        safe.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        safe.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inh, PropagationFlags.None, AccessControlType.Allow));
+        Assert.True(StartupOrchestrationStoreSecurity.IsProtected(safe));
+
+        var writableByUsers = new DirectorySecurity();
+        writableByUsers.SetOwner(admins);
+        writableByUsers.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        writableByUsers.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        writableByUsers.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, inh, PropagationFlags.None, AccessControlType.Allow));
+        Assert.False(StartupOrchestrationStoreSecurity.IsProtected(writableByUsers));
+
+        var ownedByUsers = new DirectorySecurity();
+        ownedByUsers.SetOwner(users);
+        ownedByUsers.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        ownedByUsers.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        Assert.False(StartupOrchestrationStoreSecurity.IsProtected(ownedByUsers));
+    }
+
+    [Fact]
+    public void Protected_snapshot_store_and_profile_resolver_reject_untrusted_temp_directory()
+    {
+        Directory.CreateDirectory(_tempDir);
+        string snapshotPath = Path.Combine(_tempDir, "snapshot.json");
+        string profilesPath = Path.Combine(_tempDir, "profiles.json");
+        File.WriteAllText(snapshotPath, "{}");
+        File.WriteAllText(profilesPath, "[]");
+
+        var protectedStore = FileStartupSnapshotStore.CreateProtected(snapshotPath);
+        Assert.Throws<UnauthorizedAccessException>(() => protectedStore.Load());
+        Assert.Throws<UnauthorizedAccessException>(() => protectedStore.Save(new StartupOrchestrationSnapshot
+        {
+            SnapshotId = "s1",
+            ProfileId = "p1",
+        }));
+        Assert.Throws<UnauthorizedAccessException>(() => protectedStore.Clear());
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            Program.ResolveDefaultProfile("any", profilesPath, enforceProtectedAcl: true));
+    }
+
+    [Fact]
+    public void WindowsStartupStateMutator_validates_service_names_and_task_paths()
+    {
+        Assert.Equal("VendorSyncSvc", Program.WindowsStartupStateMutator.ValidateServiceName("VendorSyncSvc"));
+        Assert.Equal("My-Svc_1.0", Program.WindowsStartupStateMutator.ValidateServiceName("My-Svc_1.0"));
+
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName(""));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName("svc name"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName("svc\"start="));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName("svc'x"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName(@"svc\sub"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName("svc/sub"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName("svc\nauto"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateServiceName(".."));
+
+        Assert.Equal(@"\Vendor\Updater", Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"\Vendor\Updater"));
+        Assert.Equal(@"\My App\Task 1", Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"\My App\Task 1"));
+
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(""));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"Vendor\Updater"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"\"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"\Vendor\"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath(@"\Vendor\..\Other"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath("\\Vendor\\Bad\"Task"));
+        Assert.Throws<ArgumentException>(() => Program.WindowsStartupStateMutator.ValidateScheduledTaskPath("\\Vendor\\Bad\rTask"));
+    }
+
+    [Fact]
+    public void WindowsStartupStateMutator_validates_startup_folder_paths_strictly_inside_allowed_roots()
+    {
+        string allowedRoot = Path.Combine(_tempDir, "Startup");
+        string outsideDir = Path.Combine(_tempDir, "Outside");
+        string nestedDir = Path.Combine(allowedRoot, "Sub");
+        Directory.CreateDirectory(allowedRoot);
+        Directory.CreateDirectory(outsideDir);
+        Directory.CreateDirectory(nestedDir);
+
+        string validFile = Path.Combine(allowedRoot, "Foo.lnk");
+        string outsideFile = Path.Combine(outsideDir, "Foo.lnk");
+        string traversalFile = Path.Combine(allowedRoot, "..", "Outside", "Foo.lnk");
+        string nestedFile = Path.Combine(nestedDir, "Foo.lnk");
+        string disabledFile = Path.Combine(allowedRoot, "Foo.lnk.wg-disabled");
+
+        Assert.Equal(Path.GetFullPath(validFile),
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(validFile, [allowedRoot]));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(outsideFile, [allowedRoot]));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(traversalFile, [allowedRoot]));
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(nestedFile, [allowedRoot]));
+        Assert.Throws<ArgumentException>(() =>
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(disabledFile, [allowedRoot]));
+        Assert.Throws<ArgumentException>(() =>
+            Program.WindowsStartupStateMutator.ValidateStartupFolderFilePath(validFile + "\n", [allowedRoot]));
+    }
+
+    [Fact]
+    public void RunToolExecutable_drains_stdout_and_stderr_reports_failures_and_kills_on_timeout()
+    {
+        string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+
+        // Concurrent stdout + stderr drain (> pipe buffer size would deadlock if drained sequentially)
+        string ps = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        string output = Program.WindowsStartupStateMutator.RunToolExecutable(
+            ps,
+            ["-NoProfile", "-Command", "[Console]::Out.Write('O' * 20000); [Console]::Error.Write('E' * 20000)"],
+            timeoutMs: 10000);
+        Assert.Equal(20000, output.Length);
+
+        // Non-zero exit code includes stderr detail cleanly
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            Program.WindowsStartupStateMutator.RunToolExecutable(
+                cmd,
+                ["/d", "/c", "echo boom 1>&2 & exit /b 7"],
+                timeoutMs: 10000));
+        Assert.Contains("exited with code 7", ex.Message);
+        Assert.Contains("boom", ex.Message);
+
+        // Timeout kills process tree and throws TimeoutException
+        Assert.Throws<TimeoutException>(() =>
+            Program.WindowsStartupStateMutator.RunToolExecutable(
+                cmd,
+                ["/d", "/c", "ping -n 30 127.0.0.1 >nul"],
+                timeoutMs: 250));
+    }
+
+    [Fact]
+    public void WindowsStartupFolderInventoryProvider_maps_wg_disabled_to_base_entry_id_and_prefers_active_duplicate()
+    {
+        string startupDir = Path.Combine(_tempDir, "UserStartup");
+        Directory.CreateDirectory(startupDir);
+
+        File.WriteAllText(Path.Combine(startupDir, "Foo.lnk.wg-disabled"), "disabled");
+        File.WriteAllText(Path.Combine(startupDir, "Bar.lnk"), "active");
+        File.WriteAllText(Path.Combine(startupDir, "Bar.lnk.wg-disabled"), "stale-disabled");
+        File.WriteAllText(Path.Combine(startupDir, "desktop.ini"), "ignore");
+
+        var provider = new WindowsStartupFolderInventoryProvider([(startupDir, StartupEntrySource.StartupFolderCurrentUser, "user")]);
+        var entries = provider.EnumerateStartupFolderEntries().ToDictionary(e => e.EntryId, StringComparer.OrdinalIgnoreCase);
+
+        Assert.Equal(2, entries.Count);
+
+        var foo = entries["startupfolder:user:Foo.lnk"];
+        Assert.False(foo.IsEnabled);
+        Assert.Equal("Foo", foo.DisplayName);
+        Assert.Equal(Path.Combine(startupDir, "Foo.lnk"), foo.Location);
+        Assert.Equal(Path.Combine(startupDir, "Foo.lnk"), foo.Command);
+
+        var bar = entries["startupfolder:user:Bar.lnk"];
+        Assert.True(bar.IsEnabled);
+        Assert.Equal(Path.Combine(startupDir, "Bar.lnk"), bar.Location);
+    }
+
+    [Fact]
+    public void WindowsServiceInventoryProvider_maps_manual_and_disabled_start_types()
+    {
+        Assert.Equal(ServiceStartupType.Boot, WindowsServiceInventoryProvider.MapServiceStartType(0, false));
+        Assert.Equal(ServiceStartupType.System, WindowsServiceInventoryProvider.MapServiceStartType(1, false));
+        Assert.Equal(ServiceStartupType.Automatic, WindowsServiceInventoryProvider.MapServiceStartType(2, false));
+        Assert.Equal(ServiceStartupType.AutomaticDelayed, WindowsServiceInventoryProvider.MapServiceStartType(2, true));
+        Assert.Equal(ServiceStartupType.Manual, WindowsServiceInventoryProvider.MapServiceStartType(3, false));
+        Assert.Equal(ServiceStartupType.Disabled, WindowsServiceInventoryProvider.MapServiceStartType(4, false));
+    }
+
+    [Fact]
+    public void OnDemand_round_trip_produces_zero_false_conflicts_across_all_sources_while_catching_real_drift()
+    {
+        var policy = new StartupProtectionPolicy();
+        var initialEntries = new[]
+        {
+            new RawStartupEntry
+            {
+                EntryId = "service:VendorSyncSvc",
+                DisplayName = "Vendor Sync Service",
+                Source = StartupEntrySource.WindowsService,
+                Location = @"HKLM\SYSTEM\CurrentControlSet\Services\VendorSyncSvc",
+                Command = @"C:\Program Files\Vendor\SyncSvc.exe",
+                ServiceName = "VendorSyncSvc",
+                ServiceStartType = ServiceStartupType.AutomaticDelayed,
+                IsDelayedAutoStart = true,
+            },
+            new RawStartupEntry
+            {
+                EntryId = "run:HKCU:ChatApp",
+                DisplayName = "ChatApp",
+                Source = StartupEntrySource.RegistryRunCurrentUser,
+                Location = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ChatApp",
+                Command = @"C:\Program Files\ChatApp\ChatApp.exe",
+                RegistryValueKind = "String",
+            },
+            new RawStartupEntry
+            {
+                EntryId = "startupfolder:user:Notes.lnk",
+                DisplayName = "Notes",
+                Source = StartupEntrySource.StartupFolderCurrentUser,
+                Location = @"C:\Users\Public\Startup\Notes.lnk",
+                Command = @"C:\Users\Public\Startup\Notes.lnk",
+            },
+            new RawStartupEntry
+            {
+                EntryId = @"task:\Vendor\Updater",
+                DisplayName = "Vendor Updater",
+                Source = StartupEntrySource.ScheduledTask,
+                Location = @"\Vendor\Updater",
+                Command = @"C:\Program Files\Vendor\Updater.exe",
+                Publisher = "Vendor Inc.",
+                IsEnabled = true,
+            },
+        }.Select(policy.Classify).ToList();
+
+        var initialInventory = new StartupInventorySnapshot(DateTimeOffset.UtcNow, initialEntries);
+        var store = new InMemorySnapshotStore();
+        var manager = new StartupSnapshotManager(store, new RecordingMutator());
+
+        var plan = new StartupProfilePlan(
+            "focus",
+            "Focus",
+            new Dictionary<string, StartupDecision>
+            {
+                ["service:VendorSyncSvc"] = StartupDecision.OnDemand,
+                ["run:HKCU:ChatApp"] = StartupDecision.OnDemand,
+                ["startupfolder:user:Notes.lnk"] = StartupDecision.OnDemand,
+                [@"task:\Vendor\Updater"] = StartupDecision.OnDemand,
+            });
+        Assert.True(manager.ApplyProfile(initialInventory, plan).Succeeded);
+
+        // Post-apply state: service is Manual, Run key is absent (deleted), startup folder item is disabled
+        // (via .wg-disabled mapped to base ID), and scheduled task is disabled.
+        var postApplySnapshotAware = new StartupInventorySnapshot(DateTimeOffset.UtcNow,
+        [
+            initialEntries[0] with { ServiceStartType = ServiceStartupType.Manual, IsDelayedAutoStart = false, IsEnabled = true },
+            initialEntries[2] with { IsEnabled = false },
+            initialEntries[3] with { IsEnabled = false },
+        ]);
+        var cleanReport = manager.DetectConflicts(postApplySnapshotAware, servicesIncludeTrackedManual: true);
+        Assert.False(cleanReport.HasConflicts);
+        Assert.Empty(cleanReport.PausedEntryIds);
+
+        // Also zero false conflicts when an unaware caller omits the Manual service entirely.
+        var postApplyWithoutManualService = new StartupInventorySnapshot(DateTimeOffset.UtcNow,
+        [
+            initialEntries[2] with { IsEnabled = false },
+            initialEntries[3] with { IsEnabled = false },
+        ]);
+        var unawareCleanReport = manager.DetectConflicts(postApplyWithoutManualService);
+        Assert.False(unawareCleanReport.HasConflicts);
+        Assert.Empty(unawareCleanReport.PausedEntryIds);
+
+        // When servicesIncludeTrackedManual is true, a genuinely missing service IS flagged as RemovedEntry.
+        var missingServiceReport = manager.DetectConflicts(postApplyWithoutManualService, servicesIncludeTrackedManual: true);
+        Assert.Contains(missingServiceReport.Conflicts, c => c.EntryId == "service:VendorSyncSvc" && c.Kind == StartupConflictKind.RemovedEntry);
+        Assert.Contains("service:VendorSyncSvc", missingServiceReport.PausedEntryIds);
+
+        // Re-enabled Run entry and removed startup folder entry ARE flagged as real conflicts.
+        var tamperedInventory = new StartupInventorySnapshot(DateTimeOffset.UtcNow,
+        [
+            initialEntries[0] with { ServiceStartType = ServiceStartupType.Manual, IsDelayedAutoStart = false, IsEnabled = true },
+            initialEntries[1] with { IsEnabled = true }, // Run entry re-added externally
+            initialEntries[3] with { IsEnabled = false },
+        ]);
+        var tamperedReport = manager.DetectConflicts(tamperedInventory, servicesIncludeTrackedManual: true);
+        Assert.Contains(tamperedReport.Conflicts, c => c.EntryId == "run:HKCU:ChatApp" && c.Kind == StartupConflictKind.ModifiedStartState);
+        Assert.Contains(tamperedReport.Conflicts, c => c.EntryId == "startupfolder:user:Notes.lnk" && c.Kind == StartupConflictKind.RemovedEntry);
+    }
+
+    [Fact]
+    public void StartupInventoryService_CreateDefault_tracks_manual_services_when_given_snapshot_store()
+    {
+        var store = new InMemorySnapshotStore();
+        Assert.False(StartupInventoryService.CreateDefault().TracksManagedManualServices);
+        Assert.True(StartupInventoryService.CreateDefault(store).TracksManagedManualServices);
     }
 
     // -------------------------------------------------------------------------

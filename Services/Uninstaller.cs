@@ -135,12 +135,29 @@ namespace WinGovernor.Services
             {
                 string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinGovernor");
                 if (Directory.Exists(data))
+                    Directory.Delete(data, recursive: true);
+
+                // Clean up the protected machine startup orchestration store unless recovery records remain for retry.
+                string machineData = Program.DefaultStartupDataDirectory;
+                if (Directory.Exists(machineData) && StartupOrchestrationStoreSecurity.IsProtectedDirectory(machineData))
                 {
                     if (ShouldPreserveSnapshotFile(startupRecovery))
-                        DeleteDirectoryPreservingFile(data, Path.GetFileName(Program.DefaultStartupSnapshotPath));
+                    {
+                        DeleteDirectoryPreservingFile(machineData, Path.GetFileName(Program.DefaultStartupSnapshotPath));
+                    }
                     else
-                        Directory.Delete(data, recursive: true);
+                    {
+                        foreach (string file in new[] { Program.DefaultStartupSnapshotPath, Program.DefaultStartupProfilesPath })
+                        {
+                            if (File.Exists(file) && StartupOrchestrationStoreSecurity.IsProtectedFile(file))
+                                File.Delete(file);
+                        }
+
+                        if (!Directory.EnumerateFileSystemEntries(machineData).Any())
+                            Directory.Delete(machineData, recursive: false);
+                    }
                 }
+
                 Registry.CurrentUser.DeleteSubKeyTree(AppKeyPath, throwOnMissingSubKey: false);
                 // This key also holds the saved originals and paused services. Keep it while either is still needed.
                 if (CanDeleteMachineAppKey(Registry.LocalMachine, AppKeyPath, TurboBoostService.PausedServices.Names.Count))
@@ -170,7 +187,7 @@ namespace WinGovernor.Services
         internal static StartupRecoveryResult RestoreStartupOrchestrationSnapshot(StartupSnapshotManager? snapshotManager = null)
         {
             var manager = snapshotManager ?? new StartupSnapshotManager(
-                new FileStartupSnapshotStore(Program.DefaultStartupSnapshotPath),
+                FileStartupSnapshotStore.CreateProtected(Program.DefaultStartupSnapshotPath),
                 new Program.WindowsStartupStateMutator());
             return manager.RestoreOriginalStartup();
         }

@@ -40,6 +40,48 @@ namespace WinGovernor.Services.StartupOrchestration
             new WindowsStartupFolderInventoryProvider(),
             new WindowsScheduledTaskInventoryProvider());
 
+        public static StartupInventoryService CreateDefault(IStartupSnapshotStore snapshotStore)
+        {
+            ArgumentNullException.ThrowIfNull(snapshotStore);
+            return new StartupInventoryService(
+                new WindowsServiceInventoryProvider(() => ReadTrackedServiceNames(snapshotStore)),
+                new WindowsRegistryRunInventoryProvider(),
+                new WindowsStartupFolderInventoryProvider(),
+                new WindowsScheduledTaskInventoryProvider());
+        }
+
+        internal bool TracksManagedManualServices =>
+            _serviceProvider is WindowsServiceInventoryProvider { TracksManagedServices: true };
+
+        private static IReadOnlyCollection<string> ReadTrackedServiceNames(IStartupSnapshotStore snapshotStore)
+        {
+            var snapshot = snapshotStore.Load();
+            if (snapshot == null)
+                return [];
+
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var applied in snapshot.AppliedEntries)
+            {
+                if (applied.Source == StartupEntrySource.WindowsService &&
+                    applied.Decision == StartupDecision.OnDemand &&
+                    !string.IsNullOrWhiteSpace(applied.ServiceName))
+                {
+                    names.Add(applied.ServiceName);
+                }
+            }
+
+            foreach (var original in snapshot.Originals)
+            {
+                if (original.Source == StartupEntrySource.WindowsService &&
+                    !string.IsNullOrWhiteSpace(original.ServiceName))
+                {
+                    names.Add(original.ServiceName);
+                }
+            }
+
+            return names;
+        }
+
         public StartupInventorySnapshot CaptureReadOnlyInventory()
         {
             var rawEntries = new List<RawStartupEntry>();

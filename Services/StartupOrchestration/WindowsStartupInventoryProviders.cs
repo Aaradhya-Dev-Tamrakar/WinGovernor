@@ -10,7 +10,8 @@ namespace WinGovernor.Services.StartupOrchestration
 {
     /// <summary>
     /// Default read-only Windows Services provider reading HKLM\SYSTEM\CurrentControlSet\Services.
-    /// Captures Automatic and Automatic (Delayed Start) services along with driver and trigger-start flags.
+    /// Captures Automatic and Automatic (Delayed Start) services along with driver and trigger-start flags,
+    /// and optionally inspects snapshot-tracked OnDemand services even when set to Manual (3) or Disabled (4).
     /// </summary>
     public sealed class WindowsServiceInventoryProvider : IWindowsServiceInventoryProvider
     {
@@ -18,12 +19,38 @@ namespace WinGovernor.Services.StartupOrchestration
         private const int StartBoot = 0;
         private const int StartSystem = 1;
         private const int StartAuto = 2;
+        private const int StartManual = 3;
+        private const int StartDisabled = 4;
         private const int TypeKernelDriver = 0x1;
         private const int TypeFileSystemDriver = 0x2;
+
+        private readonly Func<IReadOnlyCollection<string>>? _trackedServiceNamesProvider;
+
+        public WindowsServiceInventoryProvider()
+            : this(trackedServiceNamesProvider: null)
+        {
+        }
+
+        public WindowsServiceInventoryProvider(Func<IReadOnlyCollection<string>>? trackedServiceNamesProvider)
+        {
+            _trackedServiceNamesProvider = trackedServiceNamesProvider;
+        }
+
+        internal bool TracksManagedServices => _trackedServiceNamesProvider != null;
 
         public IReadOnlyList<RawStartupEntry> EnumerateAutomaticServices()
         {
             var results = new List<RawStartupEntry>();
+            var trackedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (_trackedServiceNamesProvider != null)
+            {
+                foreach (string name in _trackedServiceNamesProvider())
+                {
+                    if (!string.IsNullOrWhiteSpace(name))
+                        trackedNames.Add(name);
+                }
+            }
+
             try
             {
                 using var servicesRoot = Registry.LocalMachine.OpenSubKey(ServicesKeyPath, writable: false);
@@ -37,23 +64,18 @@ namespace WinGovernor.Services.StartupOrchestration
                         if (key == null) continue;
 
                         if (key.GetValue("Start") is not int startValue) continue;
-                        if (startValue is not (StartAuto or StartBoot or StartSystem)) continue;
+                        bool isTracked = trackedNames.Contains(serviceName);
+                        if (startValue is not (StartAuto or StartBoot or StartSystem) && !isTracked) continue;
 
                         int serviceType = key.GetValue("Type") is int t ? t : 0;
                         bool isDriver = (serviceType & (TypeKernelDriver | TypeFileSystemDriver)) != 0 ||
                                         startValue is StartBoot or StartSystem;
 
-                        bool isDelayed = key.GetValue("DelayedAutostart") is int delayed && delayed != 0;
+                        bool isDelayed = startValue == StartAuto &&
+                                         key.GetValue("DelayedAutostart") is int delayed && delayed != 0;
                         bool isTriggerStarted = HasTriggerInfo(key);
 
-                        ServiceStartupType startType = startValue switch
-                        {
-                            StartBoot => ServiceStartupType.Boot,
-                            StartSystem => ServiceStartupType.System,
-                            StartAuto when isDelayed => ServiceStartupType.AutomaticDelayed,
-                            StartAuto => ServiceStartupType.Automatic,
-                            _ => ServiceStartupType.Unknown,
-                        };
+                        ServiceStartupType startType = MapServiceStartType(startValue, isDelayed);
 
                         string displayName = key.GetValue("DisplayName") as string ?? serviceName;
                         string imagePath = key.GetValue("ImagePath", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? string.Empty;
@@ -70,7 +92,7 @@ namespace WinGovernor.Services.StartupOrchestration
                             IsDelayedAutoStart = isDelayed,
                             IsTriggerStarted = isTriggerStarted,
                             IsDriver = isDriver,
-                            IsEnabled = true,
+                            IsEnabled = startValue != StartDisabled,
                         });
                     }
                     catch (Exception ex)
@@ -86,6 +108,17 @@ namespace WinGovernor.Services.StartupOrchestration
 
             return results;
         }
+
+        internal static ServiceStartupType MapServiceStartType(int startValue, bool isDelayed) => startValue switch
+        {
+            StartBoot => ServiceStartupType.Boot,
+            StartSystem => ServiceStartupType.System,
+            StartAuto when isDelayed => ServiceStartupType.AutomaticDelayed,
+            StartAuto => ServiceStartupType.Automatic,
+            StartManual => ServiceStartupType.Manual,
+            StartDisabled => ServiceStartupType.Disabled,
+            _ => ServiceStartupType.Unknown,
+        };
 
         private static bool HasTriggerInfo(RegistryKey serviceKey)
         {
@@ -150,14 +183,34 @@ namespace WinGovernor.Services.StartupOrchestration
 
     /// <summary>
     /// Default read-only Startup folder provider covering current-user and common startup folders.
+    /// Recognizes <c>*.wg-disabled</c> entries as disabled (<c>IsEnabled = false</c>) under their base entry ID.
     /// </summary>
     public sealed class WindowsStartupFolderInventoryProvider : IStartupFolderInventoryProvider
     {
+        internal const string DisabledSuffix = ".wg-disabled";
+
+        private readonly IReadOnlyList<(string FolderPath, StartupEntrySource Source, string ScopeTag)> _folders;
+
+        public WindowsStartupFolderInventoryProvider()
+            : this(
+            [
+                (Environment.GetFolderPath(Environment.SpecialFolder.Startup), StartupEntrySource.StartupFolderCurrentUser, "user"),
+                (Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), StartupEntrySource.StartupFolderCommon, "common"),
+            ])
+        {
+        }
+
+        internal WindowsStartupFolderInventoryProvider(
+            IReadOnlyList<(string FolderPath, StartupEntrySource Source, string ScopeTag)> folders)
+        {
+            _folders = folders ?? throw new ArgumentNullException(nameof(folders));
+        }
+
         public IReadOnlyList<RawStartupEntry> EnumerateStartupFolderEntries()
         {
             var results = new List<RawStartupEntry>();
-            ReadFolder(Environment.GetFolderPath(Environment.SpecialFolder.Startup), StartupEntrySource.StartupFolderCurrentUser, "user", results);
-            ReadFolder(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup), StartupEntrySource.StartupFolderCommon, "common", results);
+            foreach (var (folderPath, source, scopeTag) in _folders)
+                ReadFolder(folderPath, source, scopeTag, results);
             return results;
         }
 
@@ -168,12 +221,24 @@ namespace WinGovernor.Services.StartupOrchestration
 
             try
             {
+                var activeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var disabledFiles = new List<(string BaseFileName, string BasePath)>();
+
                 foreach (string filePath in Directory.EnumerateFiles(folderPath))
                 {
                     string fileName = Path.GetFileName(filePath);
                     if (string.Equals(fileName, "desktop.ini", StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    if (fileName.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) &&
+                        fileName.Length > DisabledSuffix.Length)
+                    {
+                        string baseFileName = fileName[..^DisabledSuffix.Length];
+                        disabledFiles.Add((baseFileName, Path.Combine(folderPath, baseFileName)));
+                        continue;
+                    }
+
+                    activeNames.Add(fileName);
                     results.Add(new RawStartupEntry
                     {
                         EntryId = $"startupfolder:{scopeTag}:{fileName}",
@@ -182,6 +247,24 @@ namespace WinGovernor.Services.StartupOrchestration
                         Location = filePath,
                         Command = filePath,
                         IsEnabled = true,
+                    });
+                }
+
+                // If both Foo.lnk and Foo.lnk.wg-disabled exist, keep only the active entry
+                // so conflict detection flags the unexpected re-enabling.
+                foreach (var (baseFileName, basePath) in disabledFiles)
+                {
+                    if (activeNames.Contains(baseFileName))
+                        continue;
+
+                    results.Add(new RawStartupEntry
+                    {
+                        EntryId = $"startupfolder:{scopeTag}:{baseFileName}",
+                        DisplayName = Path.GetFileNameWithoutExtension(baseFileName),
+                        Source = source,
+                        Location = basePath,
+                        Command = basePath,
+                        IsEnabled = false,
                     });
                 }
             }
