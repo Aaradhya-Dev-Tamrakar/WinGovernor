@@ -231,7 +231,7 @@
             </Border>
 
             <!-- 4. AI Advisor (optional, off by default) -->
-            <Border Style="{StaticResource CardPanel}" Padding="20,16" Margin="0,0,0,8">
+            <Border Style="{StaticResource CardPanel}" Padding="20,16" Margin="0,0,0,16">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,12">
                         <controls:ToggleSwitch x:Name="ToggleAdvisorEnabled" DockPanel.Dock="Right" VerticalAlignment="Center"
@@ -334,6 +334,32 @@
                                    FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"
                                    TextWrapping="Wrap" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 5. Local CLI & MCP Interface -->
+            <Border Style="{StaticResource CardPanel}" Padding="20,16" Margin="0,0,0,8">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <controls:ToggleSwitch x:Name="ToggleLocalIpcControl" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                               CheckedChanged="ToggleLocalIpcControl_CheckedChanged"
+                                               AutomationProperties.Name="Allow local CLI and MCP runtime controls"/>
+                        <Border DockPanel.Dock="Right" CornerRadius="4" Background="{DynamicResource BadgeBgDefault}" BorderBrush="{DynamicResource BorderCard}"
+                                BorderThickness="1" Padding="10,3" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock x:Name="TxtLocalIpcBadge" Text="Off by default" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}"/>
+                        </Border>
+                        <StackPanel Margin="0,0,16,0">
+                            <TextBlock Text="LOCAL CLI &amp; MCP INTERFACE" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,4"/>
+                            <TextBlock Text="Allow local CLI &amp; MCP runtime controls" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <TextBlock Text="Read-only CLI/MCP telemetry uses your per-user Windows Named Pipe. Runtime controls (RAM purge, Turbo Boost, EcoQoS, power plan) require this administrator-protected toggle."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Background="{DynamicResource BgCardSubtle}" BorderBrush="{DynamicResource BorderCard}" BorderThickness="1" CornerRadius="6" Padding="14,10">
+                        <TextBlock x:Name="TxtLocalIpcNote" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"
+                                   Text="Stored under HKLM\SOFTWARE\WinGovernor\LocalIpcControlEnabled so standard-user processes cannot enable mutating actions silently. Changes take effect immediately without restarting WinGovernor."/>
+                    </Border>
                 </StackPanel>
             </Border>
         </StackPanel>

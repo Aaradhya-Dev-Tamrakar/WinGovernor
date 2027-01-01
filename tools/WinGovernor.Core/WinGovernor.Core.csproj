@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WinGovernor.Core</RootNamespace>
+    <AssemblyName>WinGovernor.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WinGovernor.Tests" />
+    <InternalsVisibleTo Include="WinGovernor.Cli.Tests" />
+    <InternalsVisibleTo Include="WinGovernor.Core.Tests" />
+  </ItemGroup>
+
+</Project>

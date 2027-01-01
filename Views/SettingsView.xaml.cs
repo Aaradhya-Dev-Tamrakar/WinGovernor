@@ -178,6 +178,11 @@ namespace WinGovernor.Views
                 UpdateAdvisorKeyState();
                 if (!advisorEnabled)
                     TxtAdvisorStatus.Text = "Advisor is disabled — zero network calls will be made.";
+
+                // Local CLI & MCP Interface
+                bool localIpcControlEnabled = AppPreferences.LocalIpcControlEnabled;
+                ToggleLocalIpcControl.IsChecked = localIpcControlEnabled;
+                TxtLocalIpcBadge.Text = localIpcControlEnabled ? "Enabled" : "Off by default";
             }
             finally
             {
@@ -434,6 +439,28 @@ namespace WinGovernor.Views
                 ? "API key stored (encrypted with Windows DPAPI, CurrentUser scope)."
                 : "No API key stored.";
             BtnClearAdvisorKey.IsEnabled = hasKey;
+        }
+
+        private void ToggleLocalIpcControl_CheckedChanged(object sender, RoutedPropertyChangedEventArgs<bool> e)
+        {
+            if (_isRefreshing) return;
+            if (!AppPreferences.TrySetLocalIpcControlEnabled(
+                    Microsoft.Win32.Registry.LocalMachine,
+                    AppPreferences.MachineKeyPath,
+                    e.NewValue))
+            {
+                _isRefreshing = true;
+                ToggleLocalIpcControl.IsChecked = !e.NewValue;
+                TxtLocalIpcBadge.Text = !e.NewValue ? "Enabled" : "Off by default";
+                _isRefreshing = false;
+                OnStatusNotification?.Invoke("▲ Could not save Local CLI & MCP control setting (administrator permissions required).");
+                return;
+            }
+
+            TxtLocalIpcBadge.Text = e.NewValue ? "Enabled" : "Off by default";
+            OnStatusNotification?.Invoke(e.NewValue
+                ? "Local CLI & MCP runtime controls enabled."
+                : "Local CLI & MCP runtime controls disabled (read-only telemetry remains active).");
         }
     }
 }
