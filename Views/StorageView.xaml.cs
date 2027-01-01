@@ -46,7 +46,20 @@ namespace WinGovernor.Views
             int ProjectCount,
             string LogicalSize,
             long LogicalBytes,
-            bool IsCleanupCandidate);
+            bool IsCleanupCandidate)
+        {
+            private bool _isSelectedForReview;
+
+            public bool IsSelectedForReview
+            {
+                get => _isSelectedForReview;
+                set => _isSelectedForReview = IsCleanupCandidate && value;
+            }
+        }
+
+        internal sealed record PythonEnvironmentExpansion(
+            IReadOnlyList<(string RelativePath, string Category, string Reason)> Targets,
+            bool WasCapped);
 
         internal sealed class DuplicateBuildRow
         {
@@ -82,6 +95,8 @@ namespace WinGovernor.Views
         private readonly ObservableCollection<PythonEnvironmentRow> _pythonEnvRows = new();
         private readonly ObservableCollection<DuplicateBuildRow> _duplicateRows = new();
         private readonly ObservableCollection<ManifestPreviewRow> _manifestRows = new();
+        private readonly ObservableCollection<StorageQuarantineJournalSummary> _quarantineJournals = new();
+        private readonly StorageQuarantineManager _quarantineManager = new();
         private readonly ObservableCollection<StorageAdvisorSuggestion> _advisorSuggestions = new();
         private static readonly HttpClient SharedAdvisorHttpClient = new() { Timeout = TimeSpan.FromSeconds(25) };
         private IReadOnlyList<StorageClassificationItem> _lastClassified = Array.Empty<StorageClassificationItem>();
@@ -103,7 +118,9 @@ namespace WinGovernor.Views
             GridPythonEnvs.ItemsSource = _pythonEnvRows;
             GridDuplicates.ItemsSource = _duplicateRows;
             GridManifestEntries.ItemsSource = _manifestRows;
+            GridQuarantineJournals.ItemsSource = _quarantineJournals;
             ListAdvisorSuggestions.ItemsSource = _advisorSuggestions;
+            RefreshQuarantineJournals();
             UpdateCleanerControls();
         }
 
@@ -417,6 +434,100 @@ namespace WinGovernor.Views
                 IsCleanupCandidate: finding.IsCleanupSuggestion);
         }
 
+        internal static PythonEnvironmentExpansion ExpandPythonEnvironmentTargets(
+            string scanRoot,
+            IEnumerable<PythonEnvironmentRow> selectedEnvironments,
+            int fileCap = 5000)
+        {
+            if (fileCap <= 0)
+                throw new ArgumentOutOfRangeException(nameof(fileCap));
+
+            string normalizedRoot = StorageCleanupManifestBuilder.NormalizeRoot(scanRoot);
+            var targets = new List<(string RelativePath, string Category, string Reason)>();
+            bool wasCapped = false;
+
+            foreach (PythonEnvironmentRow environment in selectedEnvironments)
+            {
+                if (!environment.IsCleanupCandidate || !environment.IsSelectedForReview)
+                    continue;
+
+                string environmentPath = Path.GetFullPath(environment.FullPath);
+                string relativeEnvironmentPath = Path.GetRelativePath(normalizedRoot, environmentPath);
+                if (Path.IsPathRooted(relativeEnvironmentPath)
+                    || relativeEnvironmentPath == ".."
+                    || relativeEnvironmentPath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    || relativeEnvironmentPath.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+                    continue;
+
+                string[] environmentSegments = relativeEnvironmentPath.Split(
+                    new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+                    StringSplitOptions.RemoveEmptyEntries);
+                if (environmentSegments.Length == 0 || environmentSegments.Any(StorageScanPolicy.IsExcludedName))
+                    continue;
+
+                string current = normalizedRoot;
+                bool safeEnvironment = true;
+                foreach (string segment in environmentSegments)
+                {
+                    current = Path.Combine(current, segment);
+                    if (!StorageNativeMethods.TryGetFileAttributes(current, out uint attributes)
+                        || (attributes & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) == 0
+                        || StorageScanPolicy.IsBlockedAttributes(attributes, isDriveRoot: false))
+                    {
+                        safeEnvironment = false;
+                        break;
+                    }
+                }
+                if (!safeEnvironment || !string.Equals(current, environmentPath, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var pendingDirectories = new Stack<string>();
+                pendingDirectories.Push(environmentPath);
+                while (pendingDirectories.Count > 0)
+                {
+                    string directory = pendingDirectories.Pop();
+                    IEnumerable<string> entries;
+                    try
+                    {
+                        entries = Directory.EnumerateFileSystemEntries(directory).ToArray();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
+
+                    foreach (string entryPath in entries)
+                    {
+                        string name = Path.GetFileName(entryPath);
+                        if (StorageScanPolicy.IsExcludedName(name)
+                            || !StorageNativeMethods.TryGetFileAttributes(entryPath, out uint attributes)
+                            || StorageScanPolicy.IsBlockedAttributes(attributes, isDriveRoot: false))
+                            continue;
+
+                        if ((attributes & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0)
+                        {
+                            pendingDirectories.Push(entryPath);
+                            continue;
+                        }
+
+                        if (targets.Count == fileCap)
+                        {
+                            wasCapped = true;
+                            return new PythonEnvironmentExpansion(targets, wasCapped);
+                        }
+
+                        string relativePath = Path.GetRelativePath(normalizedRoot, entryPath);
+                        targets.Add((
+                            relativePath,
+                            "python-env",
+                            $"Python environment cleanup candidate: {environment.EnvironmentLabel}"));
+                    }
+                }
+            }
+
+            return new PythonEnvironmentExpansion(targets, wasCapped);
+        }
+
         internal static DuplicateBuildRow MapDuplicateBuildFinding(
             DuplicateBuildFinding finding,
             string scanRoot)
@@ -657,7 +768,10 @@ namespace WinGovernor.Views
                 && File.Exists(_activeJournalPath)
                 && _workflowState is CleanerWorkflowState.Quarantined or CleanerWorkflowState.Failed;
 
-            BtnBuildManifest.IsEnabled = !_isScanning && !string.IsNullOrWhiteSpace(_lastScanRoot) && _duplicateRows.Any(static d => d.CanStageDuplicates);
+            BtnBuildManifest.IsEnabled = !_isScanning
+                && !string.IsNullOrWhiteSpace(_lastScanRoot)
+                && (_duplicateRows.Any(static d => d.CanStageDuplicates)
+                    || _pythonEnvRows.Any(static env => env.IsCleanupCandidate && env.IsSelectedForReview));
             ChkConfirmManifestReview.IsEnabled = isPreview;
             BtnApproveManifest.IsEnabled = isPreview && ChkConfirmManifestReview.IsChecked == true;
             BtnExecuteQuarantine.IsEnabled = isApproved;
@@ -679,6 +793,11 @@ namespace WinGovernor.Views
             UpdateCleanerControls();
         }
 
+        private void PythonEnvironmentReview_Changed(object sender, RoutedEventArgs e)
+        {
+            UpdateCleanerControls();
+        }
+
         private void BtnBuildManifest_Click(object sender, RoutedEventArgs e)
         {
             if (string.IsNullOrWhiteSpace(_lastScanRoot)) return;
@@ -696,15 +815,25 @@ namespace WinGovernor.Views
                 }
             }
 
+            PythonEnvironmentExpansion expansion = ExpandPythonEnvironmentTargets(
+                _lastScanRoot,
+                _pythonEnvRows,
+                fileCap: 5000);
+            targets.AddRange(expansion.Targets);
+
             if (targets.Count == 0)
             {
-                TxtManifestStatus.Text = "Select at least one SHA-256 verified, non-protected duplicate group to prepare a manifest.";
+                TxtManifestStatus.Text = "Select a SHA-256 verified duplicate group or a cleanup-candidate Python environment to prepare a manifest.";
                 return;
             }
 
             try
             {
                 BuildManifestPreview(_lastScanRoot, targets);
+                if (expansion.WasCapped)
+                {
+                    TxtManifestStatus.Text += " Python environment expansion reached the 5,000-file safety cap; review the staged subset and prepare another batch if needed.";
+                }
             }
             catch (Exception ex)
             {
@@ -712,6 +841,67 @@ namespace WinGovernor.Views
                 TxtManifestStatus.Text = $"Could not build manifest preview: {ex.Message}";
                 UpdateCleanerControls();
             }
+        }
+
+        private void RefreshQuarantineJournals()
+        {
+            _quarantineJournals.Clear();
+            foreach (StorageQuarantineJournalSummary summary in _quarantineManager.DiscoverJournals())
+                _quarantineJournals.Add(summary);
+            TxtQuarantineStatus.Text = _quarantineJournals.Count == 0
+                ? "No persisted quarantine journals found."
+                : $"{_quarantineJournals.Count} persisted quarantine journal{(_quarantineJournals.Count == 1 ? string.Empty : "s")} found.";
+        }
+
+        private void BtnRefreshQuarantine_Click(object sender, RoutedEventArgs e)
+        {
+            RefreshQuarantineJournals();
+        }
+
+        private void BtnRestoreSelectedQuarantine_Click(object sender, RoutedEventArgs e)
+        {
+            if (GridQuarantineJournals.SelectedItem is not StorageQuarantineJournalSummary selected)
+            {
+                TxtQuarantineStatus.Text = "Select a quarantine journal to restore.";
+                return;
+            }
+
+            StorageRollbackResult result = _quarantineManager.RestoreJournal(selected.JournalPath);
+            TxtQuarantineStatus.Text = result.Succeeded
+                ? $"Restore complete: {result.RestoredCount} restored, {result.AlreadyRestoredCount} already restored."
+                : result.Error ?? "Restore encountered errors.";
+            RefreshQuarantineJournals();
+        }
+
+        private void BtnPurgeSelectedQuarantine_Click(object sender, RoutedEventArgs e)
+        {
+            if (GridQuarantineJournals.SelectedItem is not StorageQuarantineJournalSummary selected)
+            {
+                TxtQuarantineStatus.Text = "Select a quarantine journal to purge.";
+                return;
+            }
+
+            MessageBoxResult firstConfirmation = MessageBox.Show(
+                $"Permanently delete the quarantined files for manifest {selected.ManifestId}? This cannot be undone.",
+                "Permanently purge quarantine",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (firstConfirmation != MessageBoxResult.Yes)
+                return;
+
+            MessageBoxResult finalConfirmation = MessageBox.Show(
+                "Confirm permanent deletion. The quarantined files will not be recoverable.",
+                "Confirm irreversible deletion",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Stop);
+            if (finalConfirmation != MessageBoxResult.Yes)
+                return;
+
+            StoragePurgeResult result = _quarantineManager.PurgeQuarantinedFiles(selected.JournalPath, purgeConfirmed: true);
+            TxtQuarantineStatus.Text = result.Succeeded
+                ? $"Permanently deleted {result.DeletedCount} file(s), {FormatBytes(result.DeletedBytes)}."
+                : result.Error ?? "Permanent purge failed.";
+            RefreshQuarantineJournals();
         }
 
         private void BtnApproveManifest_Click(object sender, RoutedEventArgs e)

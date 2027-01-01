@@ -186,7 +186,7 @@
                     </DockPanel>
                     <TextBlock x:Name="TxtEmptyPythonEnvs" Text="No Python environments detected yet. Run a scan to inspect virtual environments read-only." FontSize="12" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
                     <DataGrid x:Name="GridPythonEnvs" Visibility="Collapsed" AutoGenerateColumns="False"
-                              IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                              IsReadOnly="False" CanUserAddRows="False" CanUserDeleteRows="False"
                               CanUserReorderColumns="False" HeadersVisibility="Column"
                               GridLinesVisibility="Horizontal" SelectionMode="Single"
                               Background="{DynamicResource BgCard}" RowBackground="{DynamicResource BgCard}"
@@ -213,11 +213,22 @@
                             </Style>
                         </DataGrid.CellStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentLabel}" Width="2*"/>
-                            <DataGridTextColumn Header="Status" Binding="{Binding DispositionLabel}" Width="*"/>
-                            <DataGridTextColumn Header="Safety" Binding="{Binding SafetyStatus}" Width="1.6*"/>
-                            <DataGridTextColumn Header="Projects" Binding="{Binding ProjectCount}" Width="Auto"/>
-                            <DataGridTextColumn Header="Logical Size" Binding="{Binding LogicalSize}" Width="Auto"/>
+                            <DataGridTemplateColumn Header="Review" Width="Auto">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelectedForReview, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEnabled="{Binding IsCleanupCandidate}"
+                                                  Checked="PythonEnvironmentReview_Changed"
+                                                  Unchecked="PythonEnvironmentReview_Changed"
+                                                  AutomationProperties.Name="Select cleanup-candidate Python environment for review"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Environment" Binding="{Binding EnvironmentLabel}" IsReadOnly="True" Width="2*"/>
+                            <DataGridTextColumn Header="Status" Binding="{Binding DispositionLabel}" IsReadOnly="True" Width="*"/>
+                            <DataGridTextColumn Header="Safety" Binding="{Binding SafetyStatus}" IsReadOnly="True" Width="1.6*"/>
+                            <DataGridTextColumn Header="Projects" Binding="{Binding ProjectCount}" IsReadOnly="True" Width="Auto"/>
+                            <DataGridTextColumn Header="Logical Size" Binding="{Binding LogicalSize}" IsReadOnly="True" Width="Auto"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </StackPanel>
@@ -359,6 +370,67 @@
                     </WrapPanel>
                     <TextBlock x:Name="TxtJournalLocation" Text="" FontSize="11" Foreground="{DynamicResource TextMuted}"
                                TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Persistent Quarantine Manager -->
+            <Border Style="{StaticResource CardPanel}" Padding="16,14" Margin="0,0,0,16">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="BtnRefreshQuarantine" Content="Refresh" Style="{StaticResource SecondaryButton}"
+                                    Padding="12,6" FontSize="12" Margin="0,0,8,0"
+                                    Click="BtnRefreshQuarantine_Click"
+                                    AutomationProperties.Name="Refresh persisted quarantine journals"/>
+                            <Button x:Name="BtnRestoreSelectedQuarantine" Content="Restore Selected" Style="{StaticResource SecondaryButton}"
+                                    Padding="12,6" FontSize="12" Margin="0,0,8,0"
+                                    Click="BtnRestoreSelectedQuarantine_Click"
+                                    AutomationProperties.Name="Restore selected quarantine journal"/>
+                            <Button x:Name="BtnPurgeSelectedQuarantine" Style="{StaticResource SecondaryButton}"
+                                    Padding="12,6" FontSize="12"
+                                    Click="BtnPurgeSelectedQuarantine_Click"
+                                    AutomationProperties.Name="Permanently purge selected quarantine journal">
+                                <TextBlock Text="Purge Permanently"/>
+                            </Button>
+                        </WrapPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="QUARANTINE MANAGER" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMuted}"/>
+                            <TextBlock Text="Review journals from previous sessions. Restores verify file identity; permanent purge requires two confirmations."
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="TxtQuarantineStatus" Text="Discovering persisted quarantine journals..."
+                               FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <DataGrid x:Name="GridQuarantineJournals" AutoGenerateColumns="False"
+                              IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                              CanUserReorderColumns="False" HeadersVisibility="Column"
+                              GridLinesVisibility="Horizontal" SelectionMode="Single"
+                              Background="{DynamicResource BgCard}" RowBackground="{DynamicResource BgCard}"
+                              AlternatingRowBackground="{DynamicResource BgCardSubtle}"
+                              Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderCard}"
+                              BorderThickness="1" HorizontalGridLinesBrush="{DynamicResource BorderCard}"
+                              MaxHeight="220" AutomationProperties.Name="Persisted quarantine journals">
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="DataGridColumnHeader">
+                                <Setter Property="Background" Value="{DynamicResource BgCardSubtle}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderCard}"/>
+                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                <Setter Property="Padding" Value="10,7"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Manifest ID" Binding="{Binding ManifestId}" Width="2*"/>
+                            <DataGridTextColumn Header="State" Binding="{Binding State}" Width="*"/>
+                            <DataGridTextColumn Header="Files" Binding="{Binding EntryCount}" Width="Auto"/>
+                            <DataGridTextColumn Header="Size" Binding="{Binding TotalBytes, StringFormat={}{0:N0} bytes}" Width="Auto"/>
+                            <DataGridTextColumn Header="Updated" Binding="{Binding UpdatedUtc, StringFormat={}{0:g}}" Width="Auto"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
                 </StackPanel>
             </Border>
 
