@@ -52,8 +52,11 @@ jobs:
           python -m pip install pytest==9.1.1
           python -m pytest -q dev-logs/storage-cleaner
 
-      - name: Build diagnostics companion
-        run: dotnet build tools/WinGovernor.Diagnostics -c Release
+      - name: Build core and companion tools
+        run: |
+          dotnet build tools/WinGovernor.Core -c Release
+          dotnet build tools/WinGovernor.Cli -c Release
+          dotnet build tools/WinGovernor.Diagnostics -c Release
 
       - name: Verify win-x86 build
         run: dotnet build WinGovernor.csproj -c Release -r win-x86 --self-contained false
@@ -61,4 +64,6 @@ jobs:
       - name: Run tests
         run: |
           dotnet test tests/WinGovernor.Tests -c Release
+          dotnet test tests/WinGovernor.Core.Tests -c Release
+          dotnet test tests/WinGovernor.Cli.Tests -c Release
           dotnet test tests/WinGovernor.Diagnostics.Tests -c Release

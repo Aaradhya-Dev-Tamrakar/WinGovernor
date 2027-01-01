@@ -10,6 +10,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using WinGovernor.Native;
 using WinGovernor.Services;
+using WinGovernor.Services.Ipc;
 using WinGovernor.Views;
 
 namespace WinGovernor
@@ -22,6 +23,8 @@ namespace WinGovernor
         private readonly StartupManagerService _startupManager;
         private readonly SystemTweakService _systemTweaks;
         private readonly HungProcessWatchdogService _hungWatchdog;
+        private readonly PowerPlanService _powerPlanService = new();
+        private readonly WinGovernorIpcHost _ipcHost;
 
         private readonly TurboBoostView _boostView;
         private readonly StartupAndTweaksView _startupAndTweaksView;
@@ -157,6 +160,16 @@ namespace WinGovernor
             };
 
             _updateTimer.Tick += (s, e) => _ = CheckForUpdatesAsync(interactive: false);
+
+            _ipcHost = new WinGovernorIpcHost(
+                _ramOptimizer,
+                _cpuOptimizer,
+                _turboBoost,
+                _powerPlanService,
+                _hungWatchdog,
+                _systemTweaks,
+                onMutationNotice: msg => Dispatcher.BeginInvoke(() => ShowNotification(msg)));
+            _ipcHost.TryStart();
 
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
@@ -466,6 +479,7 @@ namespace WinGovernor
                 _headerTimer.Stop();
                 _toastTimer.Stop();
                 _updateTimer.Stop();
+                _ipcHost.Dispose();
                 _trayManager?.Dispose();
                 _ramOptimizer.Dispose();
                 _cpuOptimizer.Dispose();
@@ -760,6 +774,7 @@ namespace WinGovernor
                         {
                             await UpdateService.InstallAsync(update, progress: null, silent: true, canProceed: IsIdleForAutoUpdate);
                             UpdateService.ClearAutoUpdateFailures(Microsoft.Win32.Registry.CurrentUser, UpdateService.DefaultKeyPath);
+                            _ipcHost.Dispose();
                             _trayManager?.Dispose();
                             Application.Current.Shutdown();
                             return;
@@ -822,6 +837,7 @@ namespace WinGovernor
                     ToastBanner.BeginAnimation(OpacityProperty, null);
                     ToastBanner.Opacity = 1;
                 }));
+                _ipcHost.Dispose();
                 _trayManager?.Dispose();
                 Application.Current.Shutdown();
             }

@@ -7,9 +7,11 @@ namespace WinGovernor.Services
     internal static class AppPreferences
     {
         internal const string DefaultKeyPath = @"Software\WinGovernor";
+        internal const string MachineKeyPath = @"SOFTWARE\WinGovernor";
         internal const string PaletteValueName = "Palette";
         internal const string MinimizeToTrayValueName = "MinimizeToTray";
         internal const string AutoUpdateValueName = "AutoUpdate";
+        internal const string LocalIpcControlEnabledValueName = "LocalIpcControlEnabled";
         internal const string StorageMaxWorkersValueName = "StorageMaxWorkers";
         internal const string StorageWorkerTimeoutSecondsValueName = "StorageWorkerTimeoutSeconds";
         internal const string AdvisorEnabledValueName = "AdvisorEnabled";
@@ -39,6 +41,12 @@ namespace WinGovernor.Services
         {
             get => GetAutoUpdate(Registry.CurrentUser, DefaultKeyPath);
             set => SetAutoUpdate(Registry.CurrentUser, DefaultKeyPath, value);
+        }
+
+        public static bool LocalIpcControlEnabled
+        {
+            get => GetLocalIpcControlEnabled(Registry.LocalMachine, MachineKeyPath);
+            set => SetLocalIpcControlEnabled(Registry.LocalMachine, MachineKeyPath, value);
         }
 
         public static int StorageMaxWorkers
@@ -120,6 +128,15 @@ namespace WinGovernor.Services
 
         internal static bool TrySetAutoUpdate(RegistryKey root, string subKeyPath, bool value) =>
             TrySetInt(root, subKeyPath, AutoUpdateValueName, value ? 1 : 0);
+
+        internal static bool GetLocalIpcControlEnabled(RegistryKey root, string subKeyPath) =>
+            GetInt(root, subKeyPath, LocalIpcControlEnabledValueName, 0) != 0;
+
+        internal static void SetLocalIpcControlEnabled(RegistryKey root, string subKeyPath, bool value) =>
+            _ = TrySetLocalIpcControlEnabled(root, subKeyPath, value);
+
+        internal static bool TrySetLocalIpcControlEnabled(RegistryKey root, string subKeyPath, bool value) =>
+            TrySetInt(root, subKeyPath, LocalIpcControlEnabledValueName, value ? 1 : 0);
 
         internal static int GetStorageMaxWorkers(RegistryKey root, string subKeyPath) =>
             Math.Clamp(
