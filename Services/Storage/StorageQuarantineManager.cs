@@ -117,10 +117,25 @@ namespace WinGovernor.Services.Storage
             if (!purgeConfirmed)
                 return Failed("Explicit confirmation is required before permanently purging quarantined files.");
 
+            if (string.IsNullOrWhiteSpace(journalPath))
+                return Failed("Journal path is required.");
+
+            string normalizedJournalPath;
+            try
+            {
+                normalizedJournalPath = Path.GetFullPath(journalPath);
+                if (!IsPathContainedIn(_journalsDirectory, normalizedJournalPath))
+                    return Failed("Quarantine journal path is outside the managed journals directory.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return Failed($"Quarantine journal path is invalid: {ex.Message}");
+            }
+
             StorageQuarantineJournal journal;
             try
             {
-                journal = StorageQuarantineService.LoadJournal(journalPath);
+                journal = StorageQuarantineService.LoadJournal(normalizedJournalPath);
             }
             catch (Exception ex) when (ex is IOException
                 or UnauthorizedAccessException
@@ -143,6 +158,12 @@ namespace WinGovernor.Services.Storage
             try
             {
                 quarantineRoot = StorageCleanupManifestBuilder.NormalizeRoot(journal.QuarantineRootPath);
+                if (!string.IsNullOrWhiteSpace(journal.RootPath))
+                {
+                    string manifestRoot = StorageCleanupManifestBuilder.NormalizeRoot(journal.RootPath);
+                    if (PathsOverlap(manifestRoot, quarantineRoot))
+                        return Failed("Quarantine root overlaps the manifest source root; refusing irreversible purge.");
+                }
                 VerifyNoReparseAncestors(quarantineRoot);
             }
             catch (Exception ex) when (ex is IOException
@@ -156,13 +177,17 @@ namespace WinGovernor.Services.Storage
             var targets = new List<(StorageQuarantineEntryRecord Entry, string FullPath)>();
             try
             {
-                foreach (StorageQuarantineEntryRecord entry in journal.Entries.Where(static entry => entry.Moved && !entry.RolledBack))
+                foreach (StorageQuarantineEntryRecord entry in journal.Entries.Where(static entry => entry.Moved && !entry.RolledBack && !entry.Purged))
                 {
                     string resolved = StorageCleanupManifestBuilder.ResolveContainedPath(quarantineRoot, entry.RelativePath);
                     if (!string.Equals(resolved, Path.GetFullPath(entry.QuarantineFullPath), StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"Journal target '{entry.RelativePath}' does not resolve inside its quarantine bucket.");
 
                     StorageCleanupManifestBuilder.VerifySafeTargetFile(quarantineRoot, resolved, entry.RelativePath);
+                    StorageFileIdentity current = StorageCleanupManifestBuilder.CaptureIdentity(quarantineRoot, resolved, entry.RelativePath);
+                    if (!entry.Identity.MatchesContent(current))
+                        throw new InvalidOperationException($"Quarantined file '{entry.RelativePath}' no longer matches its recorded identity.");
+
                     targets.Add((entry, resolved));
                 }
             }
@@ -183,7 +208,7 @@ namespace WinGovernor.Services.Storage
                 try
                 {
                     File.Delete(fullPath);
-                    entry.RolledBack = true;
+                    entry.Purged = true;
                     deletedCount++;
                     deletedBytes += Math.Max(0, entry.Identity.SizeBytes);
                     journal.UpdatedUtc = DateTimeOffset.UtcNow;
@@ -207,7 +232,7 @@ namespace WinGovernor.Services.Storage
             bool remaining = targets.Any(target => File.Exists(target.FullPath));
             if (!remaining)
             {
-                journal.State = StorageQuarantineJournalState.Failed;
+                journal.State = StorageQuarantineJournalState.Purged;
                 string purgeNote = "Quarantine payload permanently purged by explicit user confirmation; originals were not restored.";
                 journal.LastError = errors.Count == 0 ? purgeNote : $"{purgeNote} {string.Join(" | ", errors)}";
             }
@@ -220,7 +245,9 @@ namespace WinGovernor.Services.Storage
 
             try
             {
-                StorageQuarantineService.SaveJournal(journal, journalPath);
+                StorageQuarantineService.SaveJournal(journal, normalizedJournalPath);
+                if (!remaining)
+                    StorageQuarantineService.DeleteProgressLog(normalizedJournalPath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -285,6 +312,30 @@ namespace WinGovernor.Services.Storage
         {
             foreach (string directory in Directory.EnumerateDirectories(quarantineRoot))
                 RemoveEmptyDirectoryTree(quarantineRoot, directory);
+
+            if (!Directory.EnumerateFileSystemEntries(quarantineRoot).Any())
+                Directory.Delete(quarantineRoot, recursive: false);
+        }
+
+        private static bool IsPathContainedIn(string rootDirectory, string candidatePath)
+        {
+            string normalizedRoot = Path.GetFullPath(rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string normalizedCandidate = Path.GetFullPath(candidatePath);
+            string prefix = normalizedRoot + Path.DirectorySeparatorChar;
+            return normalizedCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool PathsOverlap(string a, string b)
+        {
+            string normA = Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string normB = Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(normA, normB, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string prefixA = normA + Path.DirectorySeparatorChar;
+            string prefixB = normB + Path.DirectorySeparatorChar;
+            return normB.StartsWith(prefixA, StringComparison.OrdinalIgnoreCase)
+                || normA.StartsWith(prefixB, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void RemoveEmptyDirectoryTree(string quarantineRoot, string directory)

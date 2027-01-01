@@ -100,7 +100,7 @@ namespace WinGovernor.Services.StartupOrchestration
             else
             {
                 Directory.CreateDirectory(directory);
-                RejectPathReparsePoints(directory, "Startup profiles store directory");
+                RejectPathReparsePoints(directory, "Startup profiles store directory", isDirectory: true);
                 if (File.Exists(_profilesPath))
                     StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(_profilesPath), "Startup profiles file");
             }
@@ -163,7 +163,7 @@ namespace WinGovernor.Services.StartupOrchestration
             if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
                 throw new DirectoryNotFoundException("Shortcut destination directory does not exist.");
 
-            RejectPathReparsePoints(directory, "Shortcut destination directory");
+            RejectPathReparsePoints(directory, "Shortcut destination directory", isDirectory: true);
             if (File.Exists(fullPath))
                 StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(fullPath), "Shortcut file");
             return fullPath;
@@ -179,21 +179,21 @@ namespace WinGovernor.Services.StartupOrchestration
             if (requireFile ? !File.Exists(fullPath) : !Directory.Exists(fullPath))
                 throw new ArgumentException("Path does not exist.", parameterName);
 
-            RejectPathReparsePoints(fullPath, parameterName);
+            RejectPathReparsePoints(fullPath, parameterName, isDirectory: !requireFile);
         }
 
-        private static void RejectPathReparsePoints(string path, string label)
+        private static void RejectPathReparsePoints(string path, string label, bool isDirectory)
         {
             string fullPath = Path.GetFullPath(path);
-            var current = new DirectoryInfo(fullPath);
+            var current = isDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath).Directory;
             while (current != null)
             {
                 StartupOrchestrationStoreSecurity.RejectReparsePoint(current, label);
                 current = current.Parent;
             }
 
-            var file = new FileInfo(fullPath);
-            StartupOrchestrationStoreSecurity.RejectReparsePoint(file, label);
+            if (!isDirectory)
+                StartupOrchestrationStoreSecurity.RejectReparsePoint(new FileInfo(fullPath), label);
         }
 
         private static bool HasTraversalSegment(string path) =>
@@ -217,15 +217,15 @@ namespace WinGovernor.Services.StartupOrchestration
         {
             public void Write(string shortcutPath, string targetPath, string arguments, string workingDirectory)
             {
-                ShellShortcuts.CreateOrUpdate(shortcutPath, targetPath, workingDirectory);
+                // Intentionally do not call ShellShortcuts.CreateOrUpdate here so generated on-demand
+                // app shortcuts never inherit WinGovernor's AppUserModelID or pin-repair matching.
                 var link = (IShellLinkW)new ShellLink();
                 try
                 {
-                    var persisted = (IPersistFile)link;
-                    persisted.Load(shortcutPath, 2);
+                    link.SetPath(targetPath);
                     link.SetArguments(arguments);
                     link.SetWorkingDirectory(workingDirectory);
-                    persisted.Save(shortcutPath, true);
+                    ((IPersistFile)link).Save(shortcutPath, true);
                 }
                 finally
                 {

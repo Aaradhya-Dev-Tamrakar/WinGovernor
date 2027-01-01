@@ -484,6 +484,17 @@ namespace WinGovernor.Views
                     safeName = "On-demand app";
 
                 string shortcutPath = Path.Combine(desktop, $"{safeName}.lnk");
+                if (File.Exists(shortcutPath))
+                {
+                    var answer = MessageBox.Show(
+                        $"A shortcut named '{safeName}.lnk' already exists on your Desktop.\n\nReplace it?",
+                        "Replace existing shortcut",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question,
+                        MessageBoxResult.No);
+                    if (answer != MessageBoxResult.Yes)
+                        return;
+                }
                 new StartupShortcutGenerator().CreateShortcut(profile, shortcutPath);
                 OnStatusNotification?.Invoke($"Created on-demand shortcut for '{profile.AppName}'.");
             }

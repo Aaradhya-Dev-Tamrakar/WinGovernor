@@ -157,6 +157,48 @@ public sealed class DiagnosticsParityTests : IDisposable
             DiagnosticsReader.ListQuarantineJournals(DiagnosticsReader.MaxJournalLimit + 1));
     }
 
+    [Fact]
+    public void Quarantine_journals_search_nested_directories_and_sort_by_updated_utc_descending()
+    {
+        string journalsDirectory = Path.Combine(_tempDirectory, "nested-journals");
+        string oldDir = Directory.CreateDirectory(Path.Combine(journalsDirectory, "a-session")).FullName;
+        string newDir = Directory.CreateDirectory(Path.Combine(journalsDirectory, "z-session")).FullName;
+
+        File.WriteAllText(Path.Combine(oldDir, "old.json"), """
+            {
+              "journalId": "journal-old",
+              "manifestId": "manifest-old",
+              "state": "Quarantined",
+              "isCrossVolume": false,
+              "createdUtc": "2026-12-30T10:00:00+00:00",
+              "updatedUtc": "2026-12-30T10:00:00+00:00",
+              "entries": []
+            }
+            """);
+        File.WriteAllText(Path.Combine(newDir, "new.json"), """
+            {
+              "journalId": "journal-new",
+              "manifestId": "manifest-new",
+              "state": "Purged",
+              "isCrossVolume": false,
+              "createdUtc": "2026-12-31T10:00:00+00:00",
+              "updatedUtc": "2026-12-31T12:00:00+00:00",
+              "lastError": "Blocked at C:\\Program Files\\My App\\data.bin denied",
+              "entries": []
+            }
+            """);
+
+        QuarantineJournalList list = DiagnosticsReader.ListQuarantineJournals(limit: 1, journalsDirectory: journalsDirectory);
+        Assert.Equal("ok", list.Status);
+        QuarantineJournalSummary latest = Assert.Single(list.Journals);
+        Assert.Equal("journal-new", latest.JournalId);
+        Assert.Equal("Purged", latest.State);
+        Assert.DoesNotContain("Program Files", latest.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("My App", latest.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[path]", latest.LastError, StringComparison.Ordinal);
+        Assert.Contains("denied", latest.LastError, StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDirectory))

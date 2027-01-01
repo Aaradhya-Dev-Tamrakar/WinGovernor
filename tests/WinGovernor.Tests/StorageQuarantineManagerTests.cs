@@ -123,6 +123,16 @@ public sealed class StorageQuarantineManagerTests : IDisposable
         (_, string validJournalPath, string validOriginalPath, string validQuarantinePath) =
             CreateQuarantinedFile("valid", "permanently-purged-content");
         string quarantineBucket = StorageQuarantineService.LoadJournal(validJournalPath).QuarantineRootPath;
+        StorageQuarantineJournal validJournal = StorageQuarantineService.LoadJournal(validJournalPath);
+        File.WriteAllText(validJournalPath + ".log",
+            $"{{\"journalId\":\"{validJournal.JournalId}\",\"index\":0,\"moved\":true,\"rolledBack\":false,\"updatedUtc\":\"{DateTimeOffset.UtcNow:O}\"}}{Environment.NewLine}");
+
+        // Reject journal outside the managed journals directory.
+        StoragePurgeResult outsideJournal = new StorageQuarantineManager(Path.Combine(_sandbox, "other-journals"))
+            .PurgeQuarantinedFiles(validJournalPath, purgeConfirmed: true);
+        Assert.False(outsideJournal.Succeeded);
+        Assert.True(File.Exists(validQuarantinePath));
+
         StoragePurgeResult purged = new StorageQuarantineManager(Path.GetDirectoryName(validJournalPath)!)
             .PurgeQuarantinedFiles(validJournalPath, purgeConfirmed: true);
 
@@ -132,10 +142,31 @@ public sealed class StorageQuarantineManagerTests : IDisposable
         Assert.Equal(0, purged.FailedCount);
         Assert.False(File.Exists(validQuarantinePath));
         Assert.False(File.Exists(validOriginalPath));
-        Assert.False(Directory.Exists(Path.Combine(quarantineBucket, "nested")));
+        Assert.False(Directory.Exists(quarantineBucket));
+        Assert.False(File.Exists(validJournalPath + ".log"));
         StorageQuarantineJournal purgedJournal = StorageQuarantineService.LoadJournal(validJournalPath);
-        Assert.Equal(StorageQuarantineJournalState.Failed, purgedJournal.State);
+        Assert.Equal(StorageQuarantineJournalState.Purged, purgedJournal.State);
+        Assert.True(purgedJournal.Entries[0].Purged);
+        Assert.False(purgedJournal.Entries[0].RolledBack);
         Assert.Contains("permanently purged", purgedJournal.LastError, StringComparison.OrdinalIgnoreCase);
+
+        StorageRollbackResult rollbackPurged = StorageQuarantineService.Rollback(validJournalPath);
+        Assert.False(rollbackPurged.Succeeded);
+        Assert.Equal(StorageQuarantineJournalState.Purged, rollbackPurged.FinalState);
+    }
+
+    [Fact]
+    public void PurgeQuarantinedFiles_rejects_modified_quarantined_file_identity()
+    {
+        (_, string journalPath, _, string quarantinePath) =
+            CreateQuarantinedFile("tampered", "original-content");
+        File.WriteAllText(quarantinePath, "tampered-content");
+
+        StoragePurgeResult result = new StorageQuarantineManager(Path.GetDirectoryName(journalPath)!)
+            .PurgeQuarantinedFiles(journalPath, purgeConfirmed: true);
+
+        Assert.False(result.Succeeded);
+        Assert.True(File.Exists(quarantinePath));
     }
 
     [Fact]

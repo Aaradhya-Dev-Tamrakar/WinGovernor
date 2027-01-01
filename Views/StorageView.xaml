@@ -410,6 +410,7 @@
                               AlternatingRowBackground="{DynamicResource BgCardSubtle}"
                               Foreground="{DynamicResource TextPrimary}" BorderBrush="{DynamicResource BorderCard}"
                               BorderThickness="1" HorizontalGridLinesBrush="{DynamicResource BorderCard}"
+                              SelectionChanged="GridQuarantineJournals_SelectionChanged"
                               MaxHeight="220" AutomationProperties.Name="Persisted quarantine journals">
                         <DataGrid.ColumnHeaderStyle>
                             <Style TargetType="DataGridColumnHeader">
