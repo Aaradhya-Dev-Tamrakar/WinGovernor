@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -55,6 +56,7 @@ namespace WinGovernor.Views
             StartupEntrySource.StartupFolderCurrentUser => "USER FOLDER",
             StartupEntrySource.StartupFolderCommon => "COMMON FOLDER",
             StartupEntrySource.ScheduledTask => "TASK",
+            StartupEntrySource.PackagedStartupTask => "PACKAGED",
             _ => "STARTUP",
         };
 
@@ -457,6 +459,38 @@ namespace WinGovernor.Views
                 OnStatusNotification?.Invoke($"Launched '{profile.AppName}' (PID {result.ProcessId}).");
             else
                 OnStatusNotification?.Invoke($"▲ Could not launch '{profile.AppName}': {result.ErrorMessage ?? result.FailureKind.ToString()}");
+        }
+
+        private void BtnCreateStartupShortcut_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button { Tag: string entryId }) return;
+
+            var profile = _profileResolver(entryId);
+            if (profile == null)
+            {
+                OnStatusNotification?.Invoke("No on-demand launch profile is configured for this entry.");
+                return;
+            }
+
+            try
+            {
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                if (string.IsNullOrWhiteSpace(desktop))
+                    throw new InvalidOperationException("Desktop folder is unavailable.");
+
+                string safeName = string.Concat(profile.AppName.Select(character =>
+                    Path.GetInvalidFileNameChars().Contains(character) ? '_' : character)).Trim();
+                if (string.IsNullOrWhiteSpace(safeName))
+                    safeName = "On-demand app";
+
+                string shortcutPath = Path.Combine(desktop, $"{safeName}.lnk");
+                new StartupShortcutGenerator().CreateShortcut(profile, shortcutPath);
+                OnStatusNotification?.Invoke($"Created on-demand shortcut for '{profile.AppName}'.");
+            }
+            catch (Exception ex)
+            {
+                OnStatusNotification?.Invoke($"▲ Could not create shortcut: {ex.GetType().Name}");
+            }
         }
 
         private void StartupDecision_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -17,6 +17,7 @@ namespace WinGovernor
     public static class Program
     {
         internal const string LaunchManagedArgument = "--launch-managed";
+        internal const string RestoreStartupArgument = "--restore-startup";
 
         private static readonly JsonSerializerOptions ProfileJsonOptions = new()
         {
@@ -61,6 +62,9 @@ namespace WinGovernor
                 return StorageInventoryWorker.RunFromStdIo();
             }
 
+            if (HasRestoreStartupFlag(args))
+                return RunRestoreStartup();
+
             if (HasLaunchManagedFlag(args))
             {
                 if (!TryParseLaunchManagedArg(args, out string entryId))
@@ -75,6 +79,37 @@ namespace WinGovernor
             var app = new App();
             app.InitializeComponent();
             return app.Run();
+        }
+
+        internal static bool HasRestoreStartupFlag(string[]? args) =>
+            args != null && Array.Exists(args, static arg =>
+                string.Equals(arg, RestoreStartupArgument, StringComparison.OrdinalIgnoreCase));
+
+        internal static int RunRestoreStartup(StartupSnapshotManager? snapshotManager = null)
+        {
+            try
+            {
+                var manager = snapshotManager ?? new StartupSnapshotManager(
+                    FileStartupSnapshotStore.CreateProtected(DefaultStartupSnapshotPath),
+                    new WindowsStartupStateMutator());
+                StartupRecoveryResult result = manager.RestoreOriginalStartup();
+                if (!result.Succeeded)
+                {
+                    Console.Error.WriteLine(
+                        $"startup restore incomplete: {result.RestoredEntryIds.Count} restored, {result.FailedEntries.Count} failed; {result.RetainedRecordCount} record(s) retained for retry.");
+                    return 1;
+                }
+
+                Console.Out.WriteLine(result.RestoredEntryIds.Count == 0
+                    ? "No active startup snapshot to restore."
+                    : $"Startup restore complete: {result.RestoredEntryIds.Count} item(s) restored.");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"startup restore failed: {ex.GetType().Name}");
+                return 1;
+            }
         }
 
         internal static bool HasLaunchManagedFlag(string[]? args) =>
