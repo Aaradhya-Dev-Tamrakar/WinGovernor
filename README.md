@@ -236,6 +236,20 @@ git tag v2.7.0 origin/main
 git push origin v2.7.0
 ```
 
+### Unified CLI, MCP server, and Named-Pipe IPC (`WinGovernor.Cli`)
+
+For full read-only telemetry plus opt-in runtime controls (`ram purge`, `boost`, `cpu tame`, `power set`) over a per-user ACL-hardened Windows Named Pipe, build `tools/WinGovernor.Cli`:
+
+```powershell
+dotnet build tools/WinGovernor.Cli -c Release
+$cli = (Resolve-Path tools/WinGovernor.Cli/bin/Release/net10.0/WinGovernor.Cli.exe).Path
+& $cli status --json
+& $cli memory --json
+& $cli mcp
+```
+
+Read-only queries fall back locally when `WinGovernor.exe` is closed. Mutating runtime controls require `WinGovernor.exe` to be running **and** the administrator-protected **Local CLI & MCP runtime controls** toggle (`HKLM\SOFTWARE\WinGovernor\LocalIpcControlEnabled`, off by default) to be enabled in **Settings** (`Ctrl+,`). See [`docs/interfaces/cli-mcp-ipc.md`](docs/interfaces/cli-mcp-ipc.md) for the complete CLI reference, exit codes, and 11-tool MCP configuration.
+
 ### Read-only diagnostics CLI and MCP
 
 Build the separate Windows console app with the .NET 10 SDK. It runs as the

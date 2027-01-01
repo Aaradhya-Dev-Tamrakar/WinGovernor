@@ -18,6 +18,7 @@ namespace WinGovernor.Services.Ipc
         private readonly SystemTweakService _systemTweaks;
         private readonly Func<bool> _isControlEnabled;
         private readonly Action<string>? _onMutationNotice;
+        private readonly Action? _onManualBoostOverride;
 
         public WinGovernorIpcBackend(
             RamOptimizerService ramOptimizer,
@@ -27,7 +28,8 @@ namespace WinGovernor.Services.Ipc
             HungProcessWatchdogService hungWatchdog,
             SystemTweakService systemTweaks,
             Func<bool> isControlEnabled,
-            Action<string>? onMutationNotice = null)
+            Action<string>? onMutationNotice = null,
+            Action? onManualBoostOverride = null)
         {
             _ramOptimizer = ramOptimizer ?? throw new ArgumentNullException(nameof(ramOptimizer));
             _cpuOptimizer = cpuOptimizer ?? throw new ArgumentNullException(nameof(cpuOptimizer));
@@ -37,6 +39,7 @@ namespace WinGovernor.Services.Ipc
             _systemTweaks = systemTweaks ?? throw new ArgumentNullException(nameof(systemTweaks));
             _isControlEnabled = isControlEnabled ?? throw new ArgumentNullException(nameof(isControlEnabled));
             _onMutationNotice = onMutationNotice;
+            _onManualBoostOverride = onManualBoostOverride;
         }
 
         public async Task<SystemStatusDto> GetSystemStatusAsync(CancellationToken cancellationToken = default)
@@ -232,6 +235,7 @@ namespace WinGovernor.Services.Ipc
                     nameof(profile));
             }
 
+            _onManualBoostOverride?.Invoke();
             bool ok = await _turboBoost.ActivateBoostAsync(parsed).ConfigureAwait(false);
             string activeProfile = _turboBoost.ActiveProfile.ToString();
 

@@ -202,5 +202,16 @@ public sealed class NamedPipeIpcTests
         Assert.DoesNotContain(rules, r => r.IdentityReference.Equals(worldSid));
         Assert.DoesNotContain(rules, r => r.IdentityReference.Equals(authenticatedUsersSid));
         Assert.DoesNotContain(rules, r => r.IdentityReference.Equals(builtinUsersSid));
+
+        SecurityIdentifier? owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        Assert.Equal(currentUserSid, owner);
+
+        Assert.True(NamedPipeIpcClient.IsTrustedPipeOwner(currentUserSid, currentUserSid));
+        Assert.True(NamedPipeIpcClient.IsTrustedPipeOwner(adminsSid, currentUserSid));
+        Assert.True(NamedPipeIpcClient.IsTrustedPipeOwner(localSystemSid, currentUserSid));
+        Assert.False(NamedPipeIpcClient.IsTrustedPipeOwner(null, currentUserSid));
+        Assert.False(NamedPipeIpcClient.IsTrustedPipeOwner(worldSid, currentUserSid));
+        Assert.False(NamedPipeIpcClient.IsTrustedPipeOwner(networkSid, currentUserSid));
+        Assert.False(NamedPipeIpcClient.IsTrustedPipeOwner(builtinUsersSid, currentUserSid));
     }
 }

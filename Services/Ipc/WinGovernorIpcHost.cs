@@ -21,7 +21,8 @@ namespace WinGovernor.Services.Ipc
             PowerPlanService powerPlanService,
             HungProcessWatchdogService hungWatchdog,
             SystemTweakService systemTweaks,
-            Action<string>? onMutationNotice = null)
+            Action<string>? onMutationNotice = null,
+            Action? onManualBoostOverride = null)
             : this(
                 new WinGovernorIpcBackend(
                     ramOptimizer,
@@ -31,7 +32,8 @@ namespace WinGovernor.Services.Ipc
                     hungWatchdog,
                     systemTweaks,
                     () => AppPreferences.LocalIpcControlEnabled,
-                    onMutationNotice),
+                    onMutationNotice,
+                    onManualBoostOverride),
                 () => AppPreferences.LocalIpcControlEnabled,
                 IpcProtocol.GetDefaultPipeName())
         {

@@ -107,6 +107,8 @@ jobs:
 
       - name: Run tests
         run: |
+          dotnet test tests/WinGovernor.Core.Tests -c Release
+          dotnet test tests/WinGovernor.Cli.Tests -c Release
           dotnet test tests/WinGovernor.Tests -c Release
           dotnet test tests/WinGovernor.Diagnostics.Tests -c Release
 
@@ -125,6 +127,8 @@ jobs:
             bin/Publish/win-x64/WinGovernor.exe.sha256
             bin/Publish/win-x86/WinGovernor-x86.exe
             bin/Publish/win-x86/WinGovernor-x86.exe.sha256
+            bin/Publish/cli-win-x64/WinGovernor.Cli.exe
+            bin/Publish/cli-win-x64/WinGovernor.Cli.exe.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -155,6 +159,7 @@ jobs:
         run: |
           echo "$(cat win-x64/WinGovernor.exe.sha256)  win-x64/WinGovernor.exe" | sha256sum --check
           echo "$(cat win-x86/WinGovernor-x86.exe.sha256)  win-x86/WinGovernor-x86.exe" | sha256sum --check
+          echo "$(cat cli-win-x64/WinGovernor.Cli.exe.sha256)  cli-win-x64/WinGovernor.Cli.exe" | sha256sum --check
 
       - name: Publish nightly or Draft candidate release
         if: needs.plan.outputs.nightly == 'true' || needs.plan.outputs.candidate == 'true'
@@ -170,6 +175,7 @@ jobs:
             gh release create "v$VERSION" \
               win-x64/WinGovernor.exe win-x64/WinGovernor.exe.sha256 \
               win-x86/WinGovernor-x86.exe win-x86/WinGovernor-x86.exe.sha256 \
+              cli-win-x64/WinGovernor.Cli.exe cli-win-x64/WinGovernor.Cli.exe.sha256 \
               --notes "[Code signing policy](https://github.com/$GH_REPO#code-signing-policy)" \
               --generate-notes --notes-start-tag "$BASE" \
               --title "v$VERSION (nightly)" --prerelease --latest=false --target "$GITHUB_SHA"
@@ -181,6 +187,7 @@ jobs:
             gh release create "v$VERSION" \
               win-x64/WinGovernor.exe win-x64/WinGovernor.exe.sha256 \
               win-x86/WinGovernor-x86.exe win-x86/WinGovernor-x86.exe.sha256 \
+              cli-win-x64/WinGovernor.Cli.exe cli-win-x64/WinGovernor.Cli.exe.sha256 \
               --draft --title "v$VERSION (candidate)" --target "$GITHUB_SHA" \
               --notes "Stable release candidate for v$VERSION. Validate these exact artifacts and commit docs/testing/release-evidence/v$VERSION.json before tagging."
           fi

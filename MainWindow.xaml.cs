@@ -177,7 +177,8 @@ namespace WinGovernor
                 _powerPlanService,
                 _hungWatchdog,
                 _systemTweaks,
-                onMutationNotice: msg => Dispatcher.BeginInvoke(() => ShowNotification(msg)));
+                onMutationNotice: msg => Dispatcher.BeginInvoke(() => ShowNotification(msg)),
+                onManualBoostOverride: _autoProfileRules.MarkManualOverride);
             _ipcHost.TryStart();
 
             Loaded += MainWindow_Loaded;
