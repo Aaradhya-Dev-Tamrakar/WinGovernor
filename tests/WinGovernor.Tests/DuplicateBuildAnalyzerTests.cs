@@ -148,4 +148,127 @@ public sealed class DuplicateBuildAnalyzerTests : IDisposable
         Assert.Equal(2, finding.Paths.Count);
         Assert.DoesNotContain(finding.Paths, p => p.StartsWith(dirC, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void Name_and_size_grouping_is_case_insensitive()
+    {
+        string left = Path.Combine(_root, "left");
+        string right = Path.Combine(_root, "right");
+        Directory.CreateDirectory(left);
+        Directory.CreateDirectory(right);
+        File.WriteAllBytes(Path.Combine(left, "Artifact.bin"), [1, 2, 3, 4]);
+        File.WriteAllBytes(Path.Combine(right, "artifact.BIN"), [1, 2, 3, 4]);
+
+        var analyzer = new DuplicateBuildAnalyzer();
+        DuplicateBuildFinding[] hints = analyzer.Analyze(_root).ToArray();
+        DuplicateBuildFinding hint = Assert.Single(hints);
+        Assert.Equal(DuplicateMatchKind.HintOnly, hint.MatchKind);
+        Assert.Equal(2, hint.Paths.Count);
+
+        DuplicateBuildFinding[] verified = analyzer.Analyze(_root,
+            new DuplicateScanOptions { VerifyContentHash = true }).ToArray();
+        DuplicateBuildFinding match = Assert.Single(verified);
+        Assert.Equal(DuplicateMatchKind.ContentHash, match.MatchKind);
+        Assert.Equal(2, match.Paths.Count);
+    }
+
+    [Fact]
+    public void Files_with_blocked_attributes_are_skipped()
+    {
+        string left = Path.Combine(_root, "left");
+        string right = Path.Combine(_root, "right");
+        Directory.CreateDirectory(left);
+        Directory.CreateDirectory(right);
+        string normal = Path.Combine(left, "secret.bin");
+        string hidden = Path.Combine(right, "secret.bin");
+        File.WriteAllBytes(normal, [7, 8, 9, 10]);
+        File.WriteAllBytes(hidden, [7, 8, 9, 10]);
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+
+        DuplicateBuildFinding[] hints = new DuplicateBuildAnalyzer().Analyze(_root).ToArray();
+        DuplicateBuildFinding[] verified = new DuplicateBuildAnalyzer().Analyze(_root,
+            new DuplicateScanOptions { VerifyContentHash = true }).ToArray();
+
+        Assert.Empty(hints);
+        Assert.Empty(verified);
+    }
+
+    [Fact]
+    public void Partial_digest_prefilter_handles_head_tail_and_middle_differences_for_large_files()
+    {
+        const int size = 16384;
+        string dirA = Path.Combine(_root, "a");
+        string dirB = Path.Combine(_root, "b");
+        string dirC = Path.Combine(_root, "c");
+        string dirD = Path.Combine(_root, "d");
+        string dirE = Path.Combine(_root, "e");
+        foreach (string dir in new[] { dirA, dirB, dirC, dirD, dirE })
+            Directory.CreateDirectory(dir);
+
+        byte[] baseline = Enumerable.Range(0, size).Select(i => (byte)(i % 251)).ToArray();
+        byte[] diffHead = (byte[])baseline.Clone();
+        diffHead[0] ^= 0xFF;
+        byte[] diffTail = (byte[])baseline.Clone();
+        diffTail[size - 1] ^= 0xFF;
+        byte[] diffMiddle = (byte[])baseline.Clone();
+        diffMiddle[size / 2] ^= 0xFF;
+
+        string pathA = Path.Combine(dirA, "large.bin");
+        string pathB = Path.Combine(dirB, "large.bin");
+        string pathC = Path.Combine(dirC, "large.bin");
+        string pathD = Path.Combine(dirD, "large.bin");
+        string pathE = Path.Combine(dirE, "large.bin");
+        File.WriteAllBytes(pathA, baseline);
+        File.WriteAllBytes(pathB, baseline);
+        File.WriteAllBytes(pathC, diffHead);
+        File.WriteAllBytes(pathD, diffTail);
+        File.WriteAllBytes(pathE, diffMiddle);
+
+        // Partial digest must separate head/tail differences, while colliding on middle difference.
+        string? partialA = DuplicateBuildAnalyzer.TryGetPartialDigest(pathA, size);
+        string? partialC = DuplicateBuildAnalyzer.TryGetPartialDigest(pathC, size);
+        string? partialD = DuplicateBuildAnalyzer.TryGetPartialDigest(pathD, size);
+        string? partialE = DuplicateBuildAnalyzer.TryGetPartialDigest(pathE, size);
+        Assert.NotNull(partialA);
+        Assert.NotEqual(partialA, partialC);
+        Assert.NotEqual(partialA, partialD);
+        Assert.Equal(partialA, partialE);
+
+        // Full verification must report only A and B (separating E despite partial-digest collision).
+        DuplicateBuildFinding[] verified = new DuplicateBuildAnalyzer().Analyze(_root,
+            new DuplicateScanOptions { VerifyContentHash = true }).ToArray();
+        DuplicateBuildFinding finding = Assert.Single(verified, f => f.FileName == "large.bin");
+        Assert.Equal(DuplicateMatchKind.ContentHash, finding.MatchKind);
+        Assert.Equal(2, finding.Paths.Count);
+        Assert.Contains(pathA, finding.Paths, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(pathB, finding.Paths, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain(pathE, finding.Paths, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Partial_digest_collision_alone_never_produces_false_duplicate()
+    {
+        const int size = 12288;
+        string left = Path.Combine(_root, "left");
+        string right = Path.Combine(_root, "right");
+        Directory.CreateDirectory(left);
+        Directory.CreateDirectory(right);
+
+        byte[] first = new byte[size];
+        byte[] second = new byte[size];
+        second[size / 2] = 0x42; // identical 4KB head and 4KB tail, different middle byte
+
+        string p1 = Path.Combine(left, "collide.bin");
+        string p2 = Path.Combine(right, "collide.bin");
+        File.WriteAllBytes(p1, first);
+        File.WriteAllBytes(p2, second);
+
+        Assert.Equal(
+            DuplicateBuildAnalyzer.TryGetPartialDigest(p1, size),
+            DuplicateBuildAnalyzer.TryGetPartialDigest(p2, size));
+
+        DuplicateBuildFinding[] verified = new DuplicateBuildAnalyzer().Analyze(_root,
+            new DuplicateScanOptions { VerifyContentHash = true }).ToArray();
+        Assert.Empty(verified);
+    }
 }

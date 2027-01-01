@@ -397,6 +397,114 @@ public sealed class StorageSafetyRegressionTests : IDisposable
         Assert.True(File.Exists(f3));
     }
 
+    [Fact]
+    public void Intermediate_ancestor_junction_is_rejected_with_ReparsePoint_without_mutation()
+    {
+        string targetFile = CreateFile("cache/sub/nested/item.bin", "ancestor-junction-payload");
+        StorageCleanupManifest approved = StorageCleanupManifestBuilder.Approve(
+            StorageCleanupManifestBuilder.Build(
+                _workspaceRoot,
+                [("cache/sub/nested/item.bin", "cache", "synthetic")]));
+
+        // Move the real intermediate directory aside and replace it with a junction pointing back to it.
+        string subDir = Path.Combine(_workspaceRoot, "cache", "sub");
+        string movedDir = Path.Combine(_workspaceRoot, "cache", "sub-real");
+        Directory.Move(subDir, movedDir);
+        CreateJunction(subDir, movedDir);
+
+        StorageManifestValidationResult validation = StorageCleanupManifestBuilder.ValidateForExecution(approved);
+        Assert.False(validation.IsValid);
+        Assert.Contains(validation.Findings, f =>
+            f.RelativePath == @"cache\sub\nested\item.bin" && f.Kind == StorageDriftKind.ReparsePoint);
+
+        StorageQuarantineResult qResult = StorageQuarantineService.Quarantine(approved, _quarantineRoot, _journalPath);
+        Assert.False(qResult.Succeeded);
+        Assert.Equal(0, qResult.MovedCount);
+        Assert.Contains(qResult.DriftFindings, f => f.Kind == StorageDriftKind.ReparsePoint);
+        Assert.True(File.Exists(Path.Combine(movedDir, "nested", "item.bin")));
+        Assert.Equal("ancestor-junction-payload", File.ReadAllText(targetFile));
+
+        // CaptureIdentity must also reject the intermediate junction even though target resolves inside root.
+        var ex = Assert.Throws<StorageCleanupManifestBuilder.StoragePathSafetyException>(() =>
+            StorageCleanupManifestBuilder.CaptureIdentity(_workspaceRoot, targetFile, "cache/sub/nested/item.bin"));
+        Assert.Equal(StorageDriftKind.ReparsePoint, ex.Kind);
+    }
+
+    [Fact]
+    public void Intermediate_ancestor_hidden_directory_is_rejected_with_BlockedAttribute()
+    {
+        CreateFile("cache/sub/item.bin", "hidden-ancestor-payload");
+        StorageCleanupManifest approved = StorageCleanupManifestBuilder.Approve(
+            StorageCleanupManifestBuilder.Build(
+                _workspaceRoot,
+                [("cache/sub/item.bin", "cache", "synthetic")]));
+
+        string subDir = Path.Combine(_workspaceRoot, "cache", "sub");
+        File.SetAttributes(subDir, FileAttributes.Directory | FileAttributes.Hidden);
+        try
+        {
+            StorageManifestValidationResult validation = StorageCleanupManifestBuilder.ValidateForExecution(approved);
+            Assert.False(validation.IsValid);
+            Assert.Contains(validation.Findings, f =>
+                f.RelativePath == @"cache\sub\item.bin" && f.Kind == StorageDriftKind.BlockedAttribute);
+        }
+        finally
+        {
+            File.SetAttributes(subDir, FileAttributes.Directory);
+        }
+    }
+
+    [Fact]
+    public void CrossVolume_rollback_refuses_to_delete_partial_quarantine_file_behind_junction()
+    {
+        string origFile = CreateFile("cache/sub/safe.bin", "intact-original");
+        StorageFileIdentity origId = StorageCleanupManifestBuilder.CaptureIdentity(_workspaceRoot, origFile, "cache/sub/safe.bin");
+
+        string bucket = Path.Combine(_quarantineRoot, "xvol-junc");
+        string realTarget = Path.Combine(_sandbox, "outside-quarantine");
+        Directory.CreateDirectory(Path.Combine(realTarget, "sub"));
+        string outsideFile = Path.Combine(realTarget, "sub", "safe.bin");
+        File.WriteAllText(outsideFile, "do-not-delete-me");
+
+        Directory.CreateDirectory(bucket);
+        string quarCache = Path.Combine(bucket, "cache");
+        CreateJunction(quarCache, realTarget);
+
+        string quarFile = Path.Combine(bucket, "cache", "sub", "safe.bin");
+        var journal = new StorageQuarantineJournal
+        {
+            JournalId = "q-xvol-junc",
+            ManifestId = "xvol-junc",
+            ApprovalToken = "token",
+            RootPath = _workspaceRoot,
+            QuarantineRootPath = bucket,
+            State = StorageQuarantineJournalState.Moving,
+            CreatedUtc = DateTimeOffset.UtcNow,
+            UpdatedUtc = DateTimeOffset.UtcNow,
+            IsCrossVolume = true,
+            Entries =
+            [
+                new StorageQuarantineEntryRecord
+                {
+                    RelativePath = @"cache\sub\safe.bin",
+                    OriginalFullPath = origFile,
+                    QuarantineFullPath = quarFile,
+                    Identity = origId,
+                    Moved = false,
+                    RolledBack = false,
+                },
+            ],
+        };
+        StorageQuarantineService.SaveJournal(journal, _journalPath);
+
+        StorageRollbackResult result = StorageQuarantineService.Rollback(_journalPath);
+        Assert.False(result.Succeeded);
+        Assert.Equal(StorageQuarantineJournalState.Failed, result.FinalState);
+        Assert.True(File.Exists(outsideFile));
+        Assert.Equal("do-not-delete-me", File.ReadAllText(outsideFile));
+        Assert.Equal("intact-original", File.ReadAllText(origFile));
+    }
+
     private string CreateFile(string relativePath, string content)
     {
         string full = Path.Combine(_workspaceRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
