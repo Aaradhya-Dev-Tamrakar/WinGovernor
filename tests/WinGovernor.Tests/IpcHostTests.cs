@@ -195,6 +195,33 @@ public sealed class IpcHostTests
         Assert.Throws<ArgumentException>(() => WinGovernorIpcBackend.ResolvePowerPlan(plans, "custom"));
     }
 
+    [Fact]
+    public async Task SetBoostProfileAsync_invokes_manual_boost_override_callback()
+    {
+        using var ram = new RamOptimizerService();
+        using var cpu = new CpuOptimizerService();
+        var turbo = new TurboBoostService(ram, cpu);
+        using var hung = new HungProcessWatchdogService();
+        int overrideCalls = 0;
+
+        var backend = new WinGovernorIpcBackend(
+            ram,
+            cpu,
+            turbo,
+            new PowerPlanService(),
+            hung,
+            new SystemTweakService(),
+            isControlEnabled: () => true,
+            onMutationNotice: null,
+            onManualBoostOverride: () => overrideCalls++);
+
+        BoostSetResultDto result = await backend.SetBoostProfileAsync("None");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("None", result.ActiveProfile);
+        Assert.Equal(1, overrideCalls);
+    }
+
     private sealed class FakeIpcBackend : IWinGovernorBackend
     {
         private readonly Func<bool> _isControlEnabled;

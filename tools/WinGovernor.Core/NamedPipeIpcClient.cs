@@ -1,4 +1,6 @@
 using System.IO.Pipes;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Text.Json;
 
 namespace WinGovernor.Core;
@@ -62,15 +64,18 @@ public sealed class NamedPipeIpcClient
 
         string requestId = Guid.NewGuid().ToString("N");
 
-        PipeOptions pipeOptions = OperatingSystem.IsWindows()
-            ? PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly
-            : PipeOptions.Asynchronous;
-
-        await using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, pipeOptions);
+        await using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
 
         try
         {
             await client.ConnectAsync(_connectTimeoutMs, cancellationToken).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows() && !VerifyConnectedPipeOwner(client))
+            {
+                return CreateErrorResponse(
+                    IpcErrorCodes.ElevationRequired,
+                    "Connected WinGovernor IPC pipe owner is not trusted.",
+                    requestId);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -189,6 +194,32 @@ public sealed class NamedPipeIpcClient
             throw new IpcClientException(
                 new IpcError(IpcErrorCodes.InternalError, "Failed to deserialize IPC response payload."));
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool VerifyConnectedPipeOwner(NamedPipeClientStream client)
+    {
+        SecurityIdentifier? owner = client.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        SecurityIdentifier? currentUser = WindowsIdentity.GetCurrent().User;
+        return IsTrustedPipeOwner(owner, currentUser);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool IsTrustedPipeOwner(SecurityIdentifier? owner, SecurityIdentifier? currentUserSid)
+    {
+        if (owner is null)
+        {
+            return false;
+        }
+
+        if (currentUserSid is not null && owner.Equals(currentUserSid))
+        {
+            return true;
+        }
+
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var localSystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        return owner.Equals(adminsSid) || owner.Equals(localSystemSid);
     }
 
     private static IpcResponse CreateErrorResponse(string code, string message, string requestId) =>

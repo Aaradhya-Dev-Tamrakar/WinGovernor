@@ -59,6 +59,10 @@ public sealed class NamedPipeIpcServer : IDisposable
         SecurityIdentifier currentUserSid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("Unable to resolve current Windows user SID.");
 
+        // Explicitly bind ownership to the current user SID so elevated UAC tokens
+        // (which default to BUILTIN\Administrators) still match the interactive user.
+        security.SetOwner(currentUserSid);
+
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
             PipeAccessRights.FullControl,

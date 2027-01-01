@@ -51,10 +51,29 @@ if %errorlevel% neq 0 (
 )
 
 echo.
+echo [*] Publishing self-contained single-file CLI/MCP companion for win-x64...
+dotnet publish "%~dp0tools\WinGovernor.Cli\WinGovernor.Cli.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o "%~dp0bin\Publish\cli-win-x64" %*
+
+if %errorlevel% neq 0 (
+    echo.
+    echo [ERROR] WinGovernor.Cli win-x64 publish failed!
+    pause
+    exit /b %errorlevel%
+)
+
+powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 '%~dp0bin\Publish\cli-win-x64\WinGovernor.Cli.exe').Hash.ToLower() | Set-Content -NoNewline -Encoding ascii '%~dp0bin\Publish\cli-win-x64\WinGovernor.Cli.exe.sha256'"
+if %errorlevel% neq 0 (
+    echo [ERROR] Could not write WinGovernor.Cli.exe.sha256.
+    pause
+    exit /b 1
+)
+
+echo.
 echo ======================================================================
 echo  [SUCCESS] Standalone Windows 10 / 11 executables ready:
 echo  - x64: "%~dp0bin\Publish\win-x64\WinGovernor.exe"
 echo  - x86: "%~dp0bin\Publish\win-x86\WinGovernor-x86.exe"
+echo  - CLI: "%~dp0bin\Publish\cli-win-x64\WinGovernor.Cli.exe"
 echo ======================================================================
 echo.
 echo To publish, push a tag vX.Y.Z that matches ^<Version^> in WinGovernor.csproj.
