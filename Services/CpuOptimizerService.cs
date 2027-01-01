@@ -33,6 +33,9 @@ namespace WinGovernor.Services
         private const int WatchdogIntervalMs = 5000;
         private readonly object _watchdogGate = new();
         private readonly object _topHogsGate = new();
+        private readonly object _settingsLock = new();
+        private readonly Microsoft.Win32.RegistryKey _registryRoot;
+        private readonly string _registryPath;
         private readonly Timer _watchdogTimer;
         private bool _disposed;
         private Dictionary<int, (long CreationTime, long CpuTicks)> _procHistory = new();
@@ -50,30 +53,43 @@ namespace WinGovernor.Services
         {
             get
             {
-                if (!_autoTameEnabled.HasValue)
+                lock (_settingsLock)
                 {
-                    try
+                    if (!_autoTameEnabled.HasValue)
                     {
-                        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\WinGovernor");
-                        var val = key?.GetValue("AutoTameEnabled");
-                        _autoTameEnabled = val is int i ? (i != 0) : true;
+                        _autoTameEnabled = ReadAutoTameEnabled(() =>
+                        {
+                            using var key = _registryRoot.OpenSubKey(_registryPath);
+                            return key?.GetValue("AutoTameEnabled");
+                        });
                     }
-                    catch
-                    {
-                        _autoTameEnabled = true;
-                    }
+                    return _autoTameEnabled.Value;
                 }
-                return _autoTameEnabled.Value;
             }
             set
             {
-                _autoTameEnabled = value;
-                try
+                lock (_settingsLock)
                 {
-                    using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\WinGovernor");
-                    key?.SetValue("AutoTameEnabled", value ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    _autoTameEnabled = value;
+                    try
+                    {
+                        using var key = _registryRoot.CreateSubKey(_registryPath);
+                        key?.SetValue("AutoTameEnabled", value ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    }
+                    catch { }
                 }
-                catch { }
+            }
+        }
+
+        internal static bool ReadAutoTameEnabled(Func<object?> readValue)
+        {
+            try
+            {
+                return readValue() is int i && i != 0;
+            }
+            catch
+            {
+                return false;
             }
         }
         public double AutoTameCpuThreshold { get; set; } = 75.0; // Trigger when overall CPU > 75%
@@ -84,7 +100,15 @@ namespace WinGovernor.Services
         public event Action<CpuCleanResult>? OnCpuCleanPerformed;
 
         public CpuOptimizerService()
+            : this(Microsoft.Win32.Registry.CurrentUser, @"Software\WinGovernor")
         {
+        }
+
+        internal CpuOptimizerService(Microsoft.Win32.RegistryKey registryRoot, string registryPath)
+        {
+            _registryRoot = registryRoot;
+            _registryPath = registryPath;
+
             // Acquire required NT privileges for quota & process information
             NativeMethods.SetIncreasePrivilege(NativeMethods.SE_PROFILE_SINGLE_PROCESS_NAME);
             NativeMethods.SetIncreasePrivilege(NativeMethods.SE_INCREASE_QUOTA_NAME);

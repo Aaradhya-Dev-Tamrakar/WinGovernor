@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using WinGovernor.Models;
 using WinGovernor.Services;
 using Action = WinGovernor.Services.RamOptimizerService.AutoCleanAction;
@@ -6,6 +7,55 @@ namespace WinGovernor.Tests;
 
 public sealed class RamOptimizerTests
 {
+    [Fact]
+    public void ReadAutoCleanEnabled_defaults_true_when_absent_corrupt_or_unreadable()
+    {
+        Assert.True(RamOptimizerService.ReadAutoCleanEnabled(() => null));
+        Assert.True(RamOptimizerService.ReadAutoCleanEnabled(() => "invalid"));
+        Assert.True(RamOptimizerService.ReadAutoCleanEnabled(() => throw new UnauthorizedAccessException("denied")));
+        Assert.False(RamOptimizerService.ReadAutoCleanEnabled(() => 0));
+        Assert.True(RamOptimizerService.ReadAutoCleanEnabled(() => 1));
+    }
+
+    [Fact]
+    public void AutoCleanEnabled_defaults_true_for_absent_registry_key_and_persists_changes()
+    {
+        string subKey = $@"Software\WinGovernor.Tests\{Guid.NewGuid():N}";
+        try
+        {
+            using var service = new RamOptimizerService(Registry.CurrentUser, subKey);
+            Assert.True(service.AutoCleanEnabled);
+
+            service.AutoCleanEnabled = false;
+            using var reread = new RamOptimizerService(Registry.CurrentUser, subKey);
+            Assert.False(reread.AutoCleanEnabled);
+
+            reread.AutoCleanEnabled = true;
+            using var rereadOn = new RamOptimizerService(Registry.CurrentUser, subKey);
+            Assert.True(rereadOn.AutoCleanEnabled);
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(subKey, throwOnMissingSubKey: false);
+        }
+    }
+
+    [Fact]
+    public void ShouldSkipWorkingSetTrim_exempts_foreground_pid_when_enabled()
+    {
+        const int currentPid = 1000;
+        const int foregroundPid = 2000;
+        const int backgroundPid = 3000;
+
+        Assert.True(RamOptimizerService.ShouldSkipWorkingSetTrim(foregroundPid, "game", currentPid, foregroundPid, excludeForeground: true));
+        Assert.False(RamOptimizerService.ShouldSkipWorkingSetTrim(foregroundPid, "game", currentPid, foregroundPid, excludeForeground: false));
+        Assert.False(RamOptimizerService.ShouldSkipWorkingSetTrim(backgroundPid, "notepad", currentPid, foregroundPid, excludeForeground: true));
+        Assert.False(RamOptimizerService.ShouldSkipWorkingSetTrim(backgroundPid, "notepad", currentPid, 0, excludeForeground: true));
+        Assert.True(RamOptimizerService.ShouldSkipWorkingSetTrim(currentPid, "WinGovernor", currentPid, foregroundPid, excludeForeground: false));
+        Assert.True(RamOptimizerService.ShouldSkipWorkingSetTrim(4, "System", currentPid, foregroundPid, excludeForeground: false));
+        Assert.True(RamOptimizerService.ShouldSkipWorkingSetTrim(backgroundPid, "dwm", currentPid, foregroundPid, excludeForeground: false));
+    }
+
     [Theory]
     [InlineData(8)]
     [InlineData(16)]
