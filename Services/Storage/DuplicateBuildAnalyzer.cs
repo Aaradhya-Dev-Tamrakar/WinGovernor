@@ -12,6 +12,8 @@ namespace WinGovernor.Services.Storage
 {
     public sealed class DuplicateBuildAnalyzer
     {
+        private const int PartialHashWindowBytes = 4096;
+
         private static readonly HashSet<string> DependencyDirectories =
             new(StringComparer.OrdinalIgnoreCase)
             {
@@ -54,6 +56,7 @@ namespace WinGovernor.Services.Storage
         private const uint FILE_SHARE_WRITE = 2;
         private const uint FILE_SHARE_DELETE = 4;
         private const uint OPEN_EXISTING = 3;
+        private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 
         public IReadOnlyList<DuplicateBuildFinding> Analyze(
             string scanRoot,
@@ -65,22 +68,23 @@ namespace WinGovernor.Services.Storage
 
             string root = StorageNativeMethods.ExpandLongPath(Path.GetFullPath(scanRoot));
             options ??= new DuplicateScanOptions();
-            var groups = new Dictionary<(string Name, long Size), List<FileRecord>>();
-            var hardLinkKeys = new HashSet<(uint Volume, ulong Index)>();
+            var groups = new Dictionary<(string Name, long Size), List<FileRecord>>(NameSizeComparer.Instance);
 
             foreach (string file in EnumerateFiles(root, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var info = new FileInfo(file);
-                    if (info.Length <= 0) continue;
-                    var record = new FileRecord(file, info.Length);
-                    if (TryGetHardLinkKey(file, out var key)
-                        && !hardLinkKeys.Add(key))
+                    if (!IsSafeFile(file))
                         continue;
 
-                    var groupKey = (Name: info.Name, Size: info.Length);
+                    var info = new FileInfo(StorageNativeMethods.ToExtendedPath(file));
+                    if (info.Length <= 0)
+                        continue;
+
+                    string name = Path.GetFileName(file);
+                    var record = new FileRecord(file, info.Length);
+                    var groupKey = (Name: name, Size: info.Length);
                     if (!groups.TryGetValue(groupKey, out var files))
                     {
                         files = new List<FileRecord>();
@@ -98,41 +102,100 @@ namespace WinGovernor.Services.Storage
                 .OrderBy(static g => g.Key.Name, StringComparer.OrdinalIgnoreCase))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string[] paths = group.Value.Select(static r => r.Path)
+                string[] rawPaths = group.Value.Select(static r => r.Path)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
-                if (paths.Length < 2) continue;
+                if (rawPaths.Length < 2)
+                    continue;
+
+                var uniquePaths = new List<string>(rawPaths.Length);
+                var hardLinkKeys = new HashSet<(uint Volume, ulong Index)>();
+                foreach (string path in rawPaths)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!IsSafeFile(path))
+                        continue;
+
+                    if (TryGetHardLinkKey(path, out var key, out bool blocked))
+                    {
+                        if (!hardLinkKeys.Add(key))
+                            continue;
+                    }
+                    else if (blocked)
+                    {
+                        continue;
+                    }
+
+                    uniquePaths.Add(path);
+                }
+
+                if (uniquePaths.Count < 2)
+                    continue;
 
                 if (options.VerifyContentHash)
                 {
-                    var byHash = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                    foreach (string path in paths)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        string? sha = TryGetSha256(path);
-                        if (sha == null) continue;
-                        if (!byHash.TryGetValue(sha, out var bucket))
-                        {
-                            bucket = new List<string>();
-                            byHash.Add(sha, bucket);
-                        }
-                        bucket.Add(path);
-                    }
+                    List<string[]> candidateBuckets = group.Key.Size > PartialHashWindowBytes * 2L
+                        ? FilterByPartialDigest(uniquePaths, group.Key.Size, cancellationToken)
+                        : new List<string[]> { uniquePaths.ToArray() };
 
-                    foreach (var hashGroup in byHash.Where(static g => g.Value.Count > 1))
+                    foreach (string[] candidates in candidateBuckets)
                     {
-                        findings.Add(CreateFinding(group.Key.Name, group.Key.Size,
-                            hashGroup.Value.ToArray(),
-                            DuplicateMatchKind.ContentHash, hashGroup.Key, cancellationToken));
+                        var byHash = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string path in candidates)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            string? sha = TryGetSha256(path);
+                            if (sha == null)
+                                continue;
+                            if (!byHash.TryGetValue(sha, out var bucket))
+                            {
+                                bucket = new List<string>();
+                                byHash.Add(sha, bucket);
+                            }
+                            bucket.Add(path);
+                        }
+
+                        foreach (var hashGroup in byHash.Where(static g => g.Value.Count > 1))
+                        {
+                            findings.Add(CreateFinding(group.Key.Name, group.Key.Size,
+                                hashGroup.Value.ToArray(),
+                                DuplicateMatchKind.ContentHash, hashGroup.Key, cancellationToken));
+                        }
                     }
                 }
                 else
                 {
-                    findings.Add(CreateFinding(group.Key.Name, group.Key.Size, paths,
+                    findings.Add(CreateFinding(group.Key.Name, group.Key.Size, uniquePaths.ToArray(),
                         DuplicateMatchKind.HintOnly, null, cancellationToken));
                 }
             }
             return findings;
+        }
+
+        private static List<string[]> FilterByPartialDigest(
+            List<string> paths,
+            long expectedSize,
+            CancellationToken cancellationToken)
+        {
+            var byPartial = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string? partial = TryGetPartialDigest(path, expectedSize);
+                if (partial == null)
+                    continue;
+                if (!byPartial.TryGetValue(partial, out var bucket))
+                {
+                    bucket = new List<string>();
+                    byPartial.Add(partial, bucket);
+                }
+                bucket.Add(path);
+            }
+
+            return byPartial.Values
+                .Where(static b => b.Count > 1)
+                .Select(static b => b.ToArray())
+                .ToList();
         }
 
         private IEnumerable<string> EnumerateFiles(
@@ -201,14 +264,47 @@ namespace WinGovernor.Services.Storage
                 || name.Equals("out", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string? TryGetSha256(string path)
+        private static bool IsSafeFile(string path) =>
+            StorageNativeMethods.TryGetFileAttributes(path, out uint attrs)
+            && (attrs & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) == 0
+            && !StorageScanPolicy.IsBlockedAttributes(attrs, isDriveRoot: false);
+
+        internal static string? TryGetPartialDigest(string path, long expectedSize)
         {
             try
             {
-                using var sha = SHA256.Create();
-                using Stream stream = File.OpenRead(path);
-                byte[] hash = sha.ComputeHash(stream);
-                return Convert.ToHexString(hash);
+                if (!IsSafeFile(path))
+                    return null;
+
+                using SafeFileHandle handle = OpenSafeReadHandle(path, out BY_HANDLE_FILE_INFORMATION info, out bool blocked);
+                if (handle.IsInvalid || blocked)
+                    return null;
+
+                long length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
+                if (length != expectedSize || length <= 0)
+                    return null;
+
+                using var stream = new FileStream(handle, FileAccess.Read, bufferSize: PartialHashWindowBytes, isAsync: false);
+                using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                byte[] buffer = new byte[PartialHashWindowBytes];
+
+                int headRead = ReadUpTo(stream, buffer, PartialHashWindowBytes);
+                hasher.AppendData(buffer, 0, headRead);
+
+                if (length > PartialHashWindowBytes * 2L)
+                {
+                    stream.Seek(-PartialHashWindowBytes, SeekOrigin.End);
+                    int tailRead = ReadUpTo(stream, buffer, PartialHashWindowBytes);
+                    hasher.AppendData(buffer, 0, tailRead);
+                }
+                else if (length > headRead)
+                {
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        hasher.AppendData(buffer, 0, read);
+                }
+
+                return Convert.ToHexString(hasher.GetHashAndReset());
             }
             catch
             {
@@ -216,37 +312,113 @@ namespace WinGovernor.Services.Storage
             }
         }
 
-        private static bool TryGetHardLinkKey(string path, out (uint Volume, ulong Index) key)
+        private static string? TryGetSha256(string path)
         {
-            key = default;
             try
             {
-                SafeFileHandle handle = CreateFileW(
-                    path,
-                    GENERIC_READ,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    IntPtr.Zero,
-                    OPEN_EXISTING,
-                    0,
-                    IntPtr.Zero);
-                if (handle.IsInvalid)
-                {
-                    handle.Dispose();
-                    return false;
-                }
+                if (!IsSafeFile(path))
+                    return null;
 
-                using (handle)
-                {
-                    if (!GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION info))
-                        return false;
-                    ulong index = ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow;
-                    key = (info.VolumeSerialNumber, index);
-                    return true;
-                }
+                using SafeFileHandle handle = OpenSafeReadHandle(path, out _, out bool blocked);
+                if (handle.IsInvalid || blocked)
+                    return null;
+
+                using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 65536, isAsync: false);
+                return Convert.ToHexString(SHA256.HashData(stream));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool TryGetHardLinkKey(
+            string path,
+            out (uint Volume, ulong Index) key,
+            out bool blocked)
+        {
+            key = default;
+            blocked = false;
+            try
+            {
+                using SafeFileHandle handle = OpenSafeReadHandle(path, out BY_HANDLE_FILE_INFORMATION info, out blocked);
+                if (handle.IsInvalid || blocked)
+                    return false;
+
+                ulong index = ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow;
+                key = (info.VolumeSerialNumber, index);
+                return true;
             }
             catch
             {
                 return false;
+            }
+        }
+
+        private static SafeFileHandle OpenSafeReadHandle(
+            string path,
+            out BY_HANDLE_FILE_INFORMATION info,
+            out bool blocked)
+        {
+            info = default;
+            blocked = false;
+
+            SafeFileHandle handle = CreateFileW(
+                StorageNativeMethods.ToExtendedPath(path),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+                return handle;
+
+            if (!GetFileInformationByHandle(handle, out info))
+            {
+                handle.Dispose();
+                return new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
+            }
+
+            if ((info.FileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0
+                || StorageScanPolicy.IsBlockedAttributes(info.FileAttributes, isDriveRoot: false))
+            {
+                blocked = true;
+                handle.Dispose();
+                return new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
+            }
+
+            return handle;
+        }
+
+        private static int ReadUpTo(Stream stream, byte[] buffer, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int read = stream.Read(buffer, total, count - total);
+                if (read <= 0)
+                    break;
+                total += read;
+            }
+            return total;
+        }
+
+        private sealed class NameSizeComparer : IEqualityComparer<(string Name, long Size)>
+        {
+            public static readonly NameSizeComparer Instance = new();
+
+            public bool Equals((string Name, long Size) x, (string Name, long Size) y) =>
+                x.Size == y.Size
+                && string.Equals(x.Name, y.Name, StringComparison.OrdinalIgnoreCase);
+
+            public int GetHashCode((string Name, long Size) obj)
+            {
+                var hash = new HashCode();
+                hash.Add(obj.Name, StringComparer.OrdinalIgnoreCase);
+                hash.Add(obj.Size);
+                return hash.ToHashCode();
             }
         }
 

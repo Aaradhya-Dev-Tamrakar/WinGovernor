@@ -17,11 +17,24 @@ namespace WinGovernor.Services.Storage
     public static class StorageCleanupManifestBuilder
     {
         private const uint GENERIC_READ = 0x80000000;
+        private const uint FILE_READ_ATTRIBUTES = 0x00000080;
         private const uint FILE_SHARE_READ = 0x00000001;
         private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint FILE_SHARE_DELETE = 0x00000004;
         private const uint OPEN_EXISTING = 3;
         private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
         private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        private const uint VOLUME_NAME_DOS = 0x0;
+
+        internal sealed class StoragePathSafetyException : InvalidOperationException
+        {
+            public StoragePathSafetyException(StorageDriftKind kind, string message) : base(message)
+            {
+                Kind = kind;
+            }
+
+            public StorageDriftKind Kind { get; }
+        }
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -58,6 +71,13 @@ namespace WinGovernor.Services.Storage
         private static extern bool GetFileInformationByHandle(
             SafeFileHandle hFile,
             out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle hFile,
+            StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
 
         public static StorageCleanupManifest Build(
             string rootPath,
@@ -179,6 +199,12 @@ namespace WinGovernor.Services.Storage
                     continue;
                 }
 
+                if (TryValidateAncestorSegments(normalizedRoot, cleanRelative, out StorageDriftKind ancestorKind, out string ancestorDetail))
+                {
+                    findings.Add(new StorageDriftFinding(cleanRelative, ancestorKind, ancestorDetail));
+                    continue;
+                }
+
                 if (!StorageNativeMethods.TryGetFileAttributes(fullPath, out uint attrs))
                 {
                     findings.Add(new StorageDriftFinding(cleanRelative, StorageDriftKind.Missing, "File no longer exists."));
@@ -201,6 +227,11 @@ namespace WinGovernor.Services.Storage
                 try
                 {
                     current = CaptureIdentity(normalizedRoot, fullPath, cleanRelative);
+                }
+                catch (StoragePathSafetyException ex)
+                {
+                    findings.Add(new StorageDriftFinding(cleanRelative, ex.Kind, ex.Message));
+                    continue;
                 }
                 catch (Exception ex)
                 {
@@ -238,24 +269,32 @@ namespace WinGovernor.Services.Storage
         public static StorageFileIdentity CaptureIdentity(string rootPath, string fullPath, string relativePath)
         {
             string normalizedRoot = NormalizeRoot(rootPath);
-            string resolved = ResolveContainedPath(normalizedRoot, relativePath);
+            string cleanRelative = NormalizeRelativePath(relativePath);
+            string resolved = ResolveContainedPath(normalizedRoot, cleanRelative);
             if (!string.Equals(resolved, Path.GetFullPath(fullPath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Resolved path does not match target path.");
+                throw new StoragePathSafetyException(StorageDriftKind.PathEscapesRoot, "Resolved path does not match target path.");
+
+            if (TryValidateAncestorSegments(normalizedRoot, cleanRelative, out StorageDriftKind ancestorKind, out string ancestorDetail))
+            {
+                if (ancestorKind == StorageDriftKind.Missing)
+                    throw new DirectoryNotFoundException(ancestorDetail);
+                throw new StoragePathSafetyException(ancestorKind, ancestorDetail);
+            }
 
             if (!StorageNativeMethods.TryGetFileAttributes(resolved, out uint attrs))
                 throw new FileNotFoundException("Target file not found.", resolved);
 
             if ((attrs & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-                throw new InvalidOperationException("Reparse points are refused.");
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Reparse points are refused.");
 
             if ((attrs & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0)
                 throw new InvalidOperationException("Manifest entries must reference files, not directories.");
 
             if (StorageScanPolicy.IsBlockedAttributes(attrs, isDriveRoot: false))
-                throw new InvalidOperationException($"Target has blocked attributes (0x{attrs:X}).");
+                throw new StoragePathSafetyException(StorageDriftKind.BlockedAttribute, $"Target has blocked attributes (0x{attrs:X}).");
 
             using SafeFileHandle handle = CreateFileW(
-                resolved,
+                StorageNativeMethods.ToExtendedPath(resolved),
                 GENERIC_READ,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 IntPtr.Zero,
@@ -269,6 +308,17 @@ namespace WinGovernor.Services.Storage
             if (!GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION info))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
+            if ((info.dwFileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Reparse points are refused.");
+
+            if ((info.dwFileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0)
+                throw new InvalidOperationException("Manifest entries must reference files, not directories.");
+
+            if (StorageScanPolicy.IsBlockedAttributes(info.dwFileAttributes, isDriveRoot: false))
+                throw new StoragePathSafetyException(StorageDriftKind.BlockedAttribute, $"Target has blocked attributes (0x{info.dwFileAttributes:X}).");
+
+            VerifyFinalPathContainment(handle, normalizedRoot);
+
             long sizeBytes = ((long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
             ulong fileIndex = ((ulong)info.nFileIndexHigh << 32) | info.nFileIndexLow;
             long creationTicks = ToUtcTicks(info.ftCreationTime);
@@ -281,13 +331,201 @@ namespace WinGovernor.Services.Storage
             }
 
             return new StorageFileIdentity(
-                RelativePath: NormalizeRelativePath(relativePath),
+                RelativePath: cleanRelative,
                 SizeBytes: sizeBytes,
                 CreationTimeUtcTicks: creationTicks,
                 LastWriteTimeUtcTicks: writeTicks,
                 VolumeSerialNumber: info.dwVolumeSerialNumber,
                 FileIndex: fileIndex,
                 Sha256Hex: sha256Hex);
+        }
+
+        internal static void VerifySafeTargetFile(string rootPath, string fullPath, string relativePath)
+        {
+            string normalizedRoot = NormalizeRoot(rootPath);
+            string cleanRelative = NormalizeRelativePath(relativePath);
+            string resolved = ResolveContainedPath(normalizedRoot, cleanRelative);
+            if (!string.Equals(resolved, Path.GetFullPath(fullPath), StringComparison.OrdinalIgnoreCase))
+                throw new StoragePathSafetyException(StorageDriftKind.PathEscapesRoot, "Resolved path does not match target path.");
+
+            if (StorageNativeMethods.TryGetFileAttributes(normalizedRoot, out uint rootAttrs)
+                && (rootAttrs & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            {
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Root path is a reparse point.");
+            }
+
+            if (TryValidateAncestorSegments(normalizedRoot, cleanRelative, out StorageDriftKind ancestorKind, out string ancestorDetail))
+            {
+                if (ancestorKind == StorageDriftKind.Missing)
+                    throw new DirectoryNotFoundException(ancestorDetail);
+                throw new StoragePathSafetyException(ancestorKind, ancestorDetail);
+            }
+
+            if (!StorageNativeMethods.TryGetFileAttributes(resolved, out uint attrs))
+                throw new FileNotFoundException("Target file not found.", resolved);
+
+            if ((attrs & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Reparse points are refused.");
+
+            if ((attrs & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0)
+                throw new InvalidOperationException("Target must be a regular file, not a directory.");
+
+            if (StorageScanPolicy.IsBlockedAttributes(attrs, isDriveRoot: false))
+                throw new StoragePathSafetyException(StorageDriftKind.BlockedAttribute, $"Target has blocked attributes (0x{attrs:X}).");
+
+            using SafeFileHandle handle = CreateFileW(
+                StorageNativeMethods.ToExtendedPath(resolved),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if (!GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if ((info.dwFileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Reparse points are refused.");
+
+            if ((info.dwFileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0)
+                throw new InvalidOperationException("Target must be a regular file, not a directory.");
+
+            if (StorageScanPolicy.IsBlockedAttributes(info.dwFileAttributes, isDriveRoot: false))
+                throw new StoragePathSafetyException(StorageDriftKind.BlockedAttribute, $"Target has blocked attributes (0x{info.dwFileAttributes:X}).");
+
+            VerifyFinalPathContainment(handle, normalizedRoot);
+        }
+
+        internal static bool TryGetVolumeSerialNumber(string path, out uint volumeSerialNumber)
+        {
+            volumeSerialNumber = 0;
+            string? probe = path;
+            while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe) && !File.Exists(probe))
+            {
+                string? parent = Path.GetDirectoryName(probe.TrimEnd('\\'));
+                if (string.Equals(parent, probe, StringComparison.OrdinalIgnoreCase))
+                    break;
+                probe = parent;
+            }
+
+            if (string.IsNullOrEmpty(probe) || (!Directory.Exists(probe) && !File.Exists(probe)))
+                return false;
+
+            using SafeFileHandle handle = CreateFileW(
+                StorageNativeMethods.ToExtendedPath(probe),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+                return false;
+
+            if (!GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION info))
+                return false;
+
+            volumeSerialNumber = info.dwVolumeSerialNumber;
+            return true;
+        }
+
+        private static bool TryValidateAncestorSegments(
+            string normalizedRoot,
+            string cleanRelative,
+            out StorageDriftKind kind,
+            out string detail)
+        {
+            string[] parts = cleanRelative.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            string current = normalizedRoot;
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                current = Path.Combine(current, parts[i]);
+                string relativePrefix = string.Join('\\', parts, 0, i + 1);
+                if (!StorageNativeMethods.TryGetFileAttributes(current, out uint segAttrs))
+                {
+                    kind = StorageDriftKind.Missing;
+                    detail = $"Ancestor directory '{relativePrefix}' no longer exists.";
+                    return true;
+                }
+
+                if ((segAttrs & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                {
+                    kind = StorageDriftKind.ReparsePoint;
+                    detail = $"Ancestor directory '{relativePrefix}' is a reparse point or symlink.";
+                    return true;
+                }
+
+                if (StorageScanPolicy.IsBlockedAttributes(segAttrs, isDriveRoot: false))
+                {
+                    kind = StorageDriftKind.BlockedAttribute;
+                    detail = $"Ancestor directory '{relativePrefix}' has blocked attributes: 0x{segAttrs:X}.";
+                    return true;
+                }
+            }
+
+            kind = StorageDriftKind.None;
+            detail = string.Empty;
+            return false;
+        }
+
+        private static void VerifyFinalPathContainment(SafeFileHandle fileHandle, string normalizedRoot)
+        {
+            string finalRoot = GetFinalRootPath(normalizedRoot);
+            string finalFile = GetFinalPath(fileHandle);
+            string finalRootPrefix = finalRoot.EndsWith('\\') ? finalRoot : finalRoot + @"\";
+            if (!finalFile.StartsWith(finalRootPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new StoragePathSafetyException(
+                    StorageDriftKind.PathEscapesRoot,
+                    "Opened file handle resolves outside the manifest root.");
+            }
+        }
+
+        private static string GetFinalRootPath(string normalizedRoot)
+        {
+            using SafeFileHandle rootHandle = CreateFileW(
+                StorageNativeMethods.ToExtendedPath(normalizedRoot),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+
+            if (rootHandle.IsInvalid)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if (!GetFileInformationByHandle(rootHandle, out BY_HANDLE_FILE_INFORMATION rootInfo))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            if ((rootInfo.dwFileAttributes & StorageNativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                throw new StoragePathSafetyException(StorageDriftKind.ReparsePoint, "Root path is a reparse point.");
+
+            string finalPath = GetFinalPath(rootHandle);
+            string? driveRoot = Path.GetPathRoot(finalPath);
+            if (driveRoot != null && string.Equals(finalPath.TrimEnd('\\'), driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                return driveRoot;
+            return finalPath.TrimEnd('\\');
+        }
+
+        private static string GetFinalPath(SafeFileHandle handle)
+        {
+            var buffer = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, VOLUME_NAME_DOS);
+            if (length == 0 || length >= buffer.Capacity)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            string path = buffer.ToString();
+            if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                return @"\\" + path.Substring(8);
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+                return path.Substring(4);
+            return path;
         }
 
         public static void Save(StorageCleanupManifest manifest, string filePath)

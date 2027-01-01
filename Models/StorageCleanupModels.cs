@@ -21,6 +21,11 @@ namespace WinGovernor.Models
             && VolumeSerialNumber == other.VolumeSerialNumber
             && FileIndex == other.FileIndex
             && string.Equals(Sha256Hex, other.Sha256Hex, StringComparison.OrdinalIgnoreCase);
+
+        public bool MatchesContent(StorageFileIdentity other) =>
+            string.Equals(RelativePath, other.RelativePath, StringComparison.OrdinalIgnoreCase)
+            && SizeBytes == other.SizeBytes
+            && string.Equals(Sha256Hex, other.Sha256Hex, StringComparison.OrdinalIgnoreCase);
     }
 
     public sealed record StorageManifestEntry(
@@ -121,6 +126,9 @@ namespace WinGovernor.Models
 
         [JsonPropertyName("updatedUtc")]
         public DateTimeOffset UpdatedUtc { get; set; }
+
+        [JsonPropertyName("isCrossVolume")]
+        public bool IsCrossVolume { get; set; }
 
         [JsonPropertyName("lastError")]
         public string? LastError { get; set; }
