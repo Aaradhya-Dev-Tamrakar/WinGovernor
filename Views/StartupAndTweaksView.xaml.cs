@@ -122,14 +122,14 @@ namespace WinGovernor.Views
             InitializeComponent();
             _startupManager = startupManager;
             _systemTweaks = systemTweaks;
-            _inventoryService = inventoryService ?? StartupInventoryService.CreateDefault();
             _reviewGate = reviewGate ?? new StartupReviewGate();
 
-            var snapshotStore = new FileStartupSnapshotStore(Program.DefaultStartupSnapshotPath);
+            var snapshotStore = FileStartupSnapshotStore.CreateProtected(Program.DefaultStartupSnapshotPath);
             _snapshotManager = snapshotManager ?? new StartupSnapshotManager(
                 snapshotStore,
                 new Program.WindowsStartupStateMutator(),
                 _reviewGate);
+            _inventoryService = inventoryService ?? StartupInventoryService.CreateDefault(snapshotStore);
             _dependencyLauncher = dependencyLauncher ?? new OnDemandDependencyLauncher(
                 new Program.WindowsServiceControlAdapter(),
                 new Program.WindowsProcessLauncher(),
@@ -324,7 +324,9 @@ namespace WinGovernor.Views
             try
             {
                 var snapshot = await Task.Run(() => _inventoryService.CaptureReadOnlyInventory());
-                var conflicts = _snapshotManager.DetectConflicts(snapshot);
+                var conflicts = _snapshotManager.DetectConflicts(
+                    snapshot,
+                    servicesIncludeTrackedManual: _inventoryService.TracksManagedManualServices);
                 ApplyInventoryToRows(snapshot);
                 ShowConflictBanner(conflicts);
                 BorderStartupValidation.Visibility = Visibility.Collapsed;
@@ -485,10 +487,27 @@ namespace WinGovernor.Views
 
         private void RefreshStartupSummary()
         {
-            var snapshot = _snapshotManager.GetCurrentSnapshot();
-            string snapshotNote = snapshot == null
-                ? "No active snapshot."
-                : $"Snapshot: {snapshot.ApplyStatus} ({snapshot.Originals.Count} originals, {snapshot.PausedEntryIds.Count} paused).";
+            string snapshotNote;
+            try
+            {
+                var snapshot = _snapshotManager.GetCurrentSnapshot();
+                if (snapshot != null)
+                {
+                    snapshotNote = $"Snapshot: {snapshot.ApplyStatus} ({snapshot.Originals.Count} originals, {snapshot.PausedEntryIds.Count} paused).";
+                }
+                else if (Program.HasLegacyStartupSnapshot())
+                {
+                    snapshotNote = "Legacy LocalAppData snapshot ignored (untrusted path); re-scan and review to save to protected ProgramData storage.";
+                }
+                else
+                {
+                    snapshotNote = "No active snapshot.";
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                snapshotNote = "Protected ProgramData snapshot store failed ACL verification.";
+            }
 
             if (_latestInventory == null)
             {

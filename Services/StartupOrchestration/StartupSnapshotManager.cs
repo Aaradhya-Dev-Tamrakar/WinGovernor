@@ -178,8 +178,19 @@ namespace WinGovernor.Services.StartupOrchestration
         /// <summary>
         /// Compares a fresh read-only inventory against the last applied snapshot to detect
         /// new, modified, or removed entries, and pauses affected managed launches until resolved.
+        /// Expected absent OnDemand Run entries (and Manual services when the inventory is not
+        /// snapshot-aware) are not falsely flagged as RemovedEntry.
         /// </summary>
-        public StartupConflictReport DetectConflicts(StartupInventorySnapshot currentInventory)
+        public StartupConflictReport DetectConflicts(StartupInventorySnapshot currentInventory) =>
+            DetectConflicts(currentInventory, servicesIncludeTrackedManual: false);
+
+        /// <summary>
+        /// Compares a fresh read-only inventory against the last applied snapshot to detect
+        /// new, modified, or removed entries, and pauses affected managed launches until resolved.
+        /// </summary>
+        public StartupConflictReport DetectConflicts(
+            StartupInventorySnapshot currentInventory,
+            bool servicesIncludeTrackedManual)
         {
             ArgumentNullException.ThrowIfNull(currentInventory);
 
@@ -240,7 +251,9 @@ namespace WinGovernor.Services.StartupOrchestration
 
                 foreach (var applied in snapshot.AppliedEntries)
                 {
-                    if (!currentById.ContainsKey(applied.EntryId) && applied.Decision == StartupDecision.OnDemand)
+                    if (!currentById.ContainsKey(applied.EntryId) &&
+                        applied.Decision == StartupDecision.OnDemand &&
+                        !IsExpectedAbsenceOnApply(applied, servicesIncludeTrackedManual))
                     {
                         conflicts.Add(new StartupConflict(
                             applied.EntryId,
@@ -270,6 +283,24 @@ namespace WinGovernor.Services.StartupOrchestration
 
                 return new StartupConflictReport(now, conflicts, pausedList);
             }
+        }
+
+        private static bool IsExpectedAbsenceOnApply(StartupAppliedEntryState applied, bool servicesIncludeTrackedManual)
+        {
+            if (applied.Decision != StartupDecision.OnDemand)
+                return false;
+
+            if (applied.Source is StartupEntrySource.RegistryRunCurrentUser or StartupEntrySource.RegistryRunLocalMachine)
+                return !applied.ExpectedEnabled;
+
+            if (!servicesIncludeTrackedManual &&
+                applied.Source == StartupEntrySource.WindowsService &&
+                applied.ExpectedServiceStartType == ServiceStartupType.Manual)
+            {
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>

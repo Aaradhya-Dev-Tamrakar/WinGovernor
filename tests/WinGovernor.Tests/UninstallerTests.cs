@@ -149,4 +149,32 @@ public sealed class UninstallerTests : IDisposable
         Assert.Contains(Exe, psi.Arguments, StringComparison.OrdinalIgnoreCase);
         Assert.Contains($@"HKCU\{_keyPath}", psi.Arguments, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void Startup_snapshot_store_path_targets_ProgramData_not_LocalAppData()
+    {
+        string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        Assert.StartsWith(Path.Combine(programData, "WinGovernor"), Program.DefaultStartupDataDirectory, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Program.DefaultStartupDataDirectory, Program.DefaultStartupSnapshotPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void DeleteDirectoryPreservingFile_keeps_snapshot_and_removes_other_files_and_subdirectories()
+    {
+        string targetDir = Path.Combine(_dir, "data");
+        string subDir = Path.Combine(targetDir, "logs");
+        Directory.CreateDirectory(subDir);
+        string snapshotFile = Path.Combine(targetDir, "startup-orchestration-snapshot.json");
+        string otherFile = Path.Combine(targetDir, "other.json");
+        string logFile = Path.Combine(subDir, "app.log");
+        File.WriteAllText(snapshotFile, "{}");
+        File.WriteAllText(otherFile, "{}");
+        File.WriteAllText(logFile, "log");
+
+        Uninstaller.DeleteDirectoryPreservingFile(targetDir, Path.GetFileName(snapshotFile));
+
+        Assert.True(File.Exists(snapshotFile));
+        Assert.False(File.Exists(otherFile));
+        Assert.False(Directory.Exists(subDir));
+    }
 }
