@@ -575,6 +575,10 @@ namespace WinGovernor.Views
             try
             {
                 _autoProfileRules.Enabled = e.NewValue;
+                if (e.NewValue)
+                {
+                    _isManuallyOverridden = false;
+                }
                 LogMessage(e.NewValue
                     ? "Opt-in auto-profile rules enabled."
                     : "Opt-in auto-profile rules disabled.");
@@ -590,7 +594,10 @@ namespace WinGovernor.Views
 
         private void MarkManualProfileOverride(BoostProfile requestedProfile)
         {
-            _isManuallyOverridden = _turboBoost.ActiveProfile != requestedProfile;
+            _ = requestedProfile;
+            // Any manual boost activate/deactivate action overrides auto-profile rules until
+            // the user re-enables Auto-Profile Rules or restarts the session.
+            _isManuallyOverridden = true;
         }
 
         private async void BtnTameCpuHogs_Click(object sender, RoutedEventArgs e)

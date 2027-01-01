@@ -851,6 +851,20 @@ namespace WinGovernor.Views
             TxtQuarantineStatus.Text = _quarantineJournals.Count == 0
                 ? "No persisted quarantine journals found."
                 : $"{_quarantineJournals.Count} persisted quarantine journal{(_quarantineJournals.Count == 1 ? string.Empty : "s")} found.";
+            UpdateQuarantineActionButtons();
+        }
+
+        private void GridQuarantineJournals_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            UpdateQuarantineActionButtons();
+        }
+
+        private void UpdateQuarantineActionButtons()
+        {
+            var selected = GridQuarantineJournals.SelectedItem as StorageQuarantineJournalSummary;
+            BtnPurgeSelectedQuarantine.IsEnabled = selected?.State == StorageQuarantineJournalState.Quarantined;
+            BtnRestoreSelectedQuarantine.IsEnabled = selected != null
+                && selected.State is not (StorageQuarantineJournalState.RolledBack or StorageQuarantineJournalState.Purged);
         }
 
         private void BtnRefreshQuarantine_Click(object sender, RoutedEventArgs e)
@@ -885,7 +899,8 @@ namespace WinGovernor.Views
                 $"Permanently delete the quarantined files for manifest {selected.ManifestId}? This cannot be undone.",
                 "Permanently purge quarantine",
                 MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
             if (firstConfirmation != MessageBoxResult.Yes)
                 return;
 
@@ -893,7 +908,8 @@ namespace WinGovernor.Views
                 "Confirm permanent deletion. The quarantined files will not be recoverable.",
                 "Confirm irreversible deletion",
                 MessageBoxButton.YesNo,
-                MessageBoxImage.Stop);
+                MessageBoxImage.Stop,
+                MessageBoxResult.No);
             if (finalConfirmation != MessageBoxResult.Yes)
                 return;
 

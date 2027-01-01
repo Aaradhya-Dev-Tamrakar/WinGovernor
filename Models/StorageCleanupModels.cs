@@ -77,6 +77,7 @@ namespace WinGovernor.Models
         Quarantined,
         RollingBack,
         RolledBack,
+        Purged,
         Failed,
     }
 
@@ -99,6 +100,9 @@ namespace WinGovernor.Models
 
         [JsonPropertyName("rolledBack")]
         public bool RolledBack { get; set; }
+
+        [JsonPropertyName("purged")]
+        public bool Purged { get; set; }
     }
 
     public sealed class StorageQuarantineJournal

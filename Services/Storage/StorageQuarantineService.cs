@@ -207,6 +207,12 @@ namespace WinGovernor.Services.Storage
 
             StorageQuarantineJournal journal = LoadJournal(journalPath);
             string progressLogPath = GetProgressLogPath(journalPath);
+            if (journal.State == StorageQuarantineJournalState.Purged)
+            {
+                TryDeleteFile(progressLogPath);
+                return new StorageRollbackResult(false, StorageQuarantineJournalState.Purged, 0, 0, 0,
+                    "Quarantine payload was permanently purged and cannot be restored.");
+            }
             if (journal.State == StorageQuarantineJournalState.RolledBack)
             {
                 TryDeleteFile(progressLogPath);
@@ -405,7 +411,9 @@ namespace WinGovernor.Services.Storage
                 return new StorageRollbackResult(false, StorageQuarantineJournalState.Failed, 0, 0, 1, "Journal file not found.");
 
             StorageQuarantineJournal journal = LoadJournal(journalPath);
-            if (journal.State is StorageQuarantineJournalState.Quarantined or StorageQuarantineJournalState.RolledBack)
+            if (journal.State is StorageQuarantineJournalState.Quarantined
+                or StorageQuarantineJournalState.RolledBack
+                or StorageQuarantineJournalState.Purged)
             {
                 return new StorageRollbackResult(true, journal.State, 0, 0, 0, null);
             }
@@ -513,6 +521,9 @@ namespace WinGovernor.Services.Storage
                     journal.UpdatedUtc = evt.UpdatedUtc;
             }
         }
+
+        internal static void DeleteProgressLog(string journalPath) =>
+            TryDeleteFile(GetProgressLogPath(journalPath));
 
         private static void TryDeleteFile(string path)
         {

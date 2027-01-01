@@ -14,6 +14,7 @@ internal static class DiagnosticsReader
     private const int MaxPausedEntryIds = 100;
     private const int MaxRecentLogEntries = 1000;
     private static readonly JsonSerializerOptions LogJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly Regex WindowsPathWithSpacesRegex = new(@"(?i)(?:[a-z]:\\|\\\\)(?:[^\\/:*?""<>|\r\n]+\\)+[^\s""'<>|,;]+", RegexOptions.Compiled);
     private static readonly Regex WindowsPathRegex = new(@"(?i)(?:[a-z]:\\|\\\\)[^\s""'<>|,;]+", RegexOptions.Compiled);
     private static readonly Regex UnixHomePathRegex = new(@"(?<![\w])/(?:home|Users)/[^\s""'<>|,;]+", RegexOptions.Compiled);
 
@@ -147,17 +148,13 @@ internal static class DiagnosticsReader
         string directory = journalsDirectory
             ?? Path.Combine(localAppData, "WinGovernor", "StorageQuarantine", "journals");
 
-        var journals = new List<QuarantineJournalSummary>(limit);
+        var journals = new List<QuarantineJournalSummary>();
         int skippedCount = 0;
         try
         {
-            foreach (string journalPath in Directory.EnumerateFiles(directory, "*.json", SearchOption.TopDirectoryOnly)
-                         .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase))
+            foreach (string journalPath in Directory.EnumerateFiles(directory, "*.json", SearchOption.AllDirectories))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (journals.Count >= limit)
-                    break;
-
                 try
                 {
                     QuarantineJournalSummary? journal = ReadJournal(journalPath, cancellationToken);
@@ -178,16 +175,23 @@ internal static class DiagnosticsReader
         }
         catch (IOException)
         {
-            return new QuarantineJournalList("unavailable", journals.ToArray(), skippedCount);
+            return new QuarantineJournalList("unavailable", SortAndTake(journals, limit), skippedCount);
         }
         catch (UnauthorizedAccessException)
         {
-            return new QuarantineJournalList("unavailable", journals.ToArray(), skippedCount);
+            return new QuarantineJournalList("unavailable", SortAndTake(journals, limit), skippedCount);
         }
 
         string status = skippedCount == 0 ? "ok" : "partial";
-        return new QuarantineJournalList(status, journals.ToArray(), skippedCount);
+        return new QuarantineJournalList(status, SortAndTake(journals, limit), skippedCount);
     }
+
+    private static QuarantineJournalSummary[] SortAndTake(List<QuarantineJournalSummary> journals, int limit) =>
+        journals
+            .OrderByDescending(static j => j.UpdatedUtc ?? j.CreatedUtc ?? DateTimeOffset.MinValue)
+            .ThenBy(static j => j.JournalId, StringComparer.OrdinalIgnoreCase)
+            .Take(limit)
+            .ToArray();
 
     private static QuarantineJournalSummary? ReadJournal(string journalPath, CancellationToken cancellationToken)
     {
@@ -391,6 +395,7 @@ internal static class DiagnosticsReader
             sanitized = sanitized.Replace(homePath, "[user-profile]", StringComparison.OrdinalIgnoreCase);
         }
 
+        sanitized = WindowsPathWithSpacesRegex.Replace(sanitized, "[path]");
         sanitized = WindowsPathRegex.Replace(sanitized, "[path]");
         sanitized = UnixHomePathRegex.Replace(sanitized, "[path]");
         sanitized = new string(sanitized.Where(static character => !char.IsControl(character)).ToArray()).Trim();
